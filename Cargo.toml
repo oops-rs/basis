@@ -287,7 +287,10 @@ basis-tasks = { version = "0.27.5", path = "basis-tasks" }
 # moves the timestamps re-exported by basis to Jiff. 0.38.1 adds
 # `ToolContext::invoke_children`, which Code Mode dispatches a script's
 # concurrent calls through, and reads skill frontmatter other harnesses write.
-mentra = { version = "0.38.1", default-features = false }
+# 0.38.2 keeps a Code Mode call and its result together when automatic
+# compaction runs after the script's child tool events; 0.38.1 could keep the
+# result alone, which chat/completions refuses with a 400.
+mentra = { version = "0.38.2", default-features = false }
 
 async-trait = "0.1"
 # ACP carries an image in a prompt as base64; basis's `PromptPart` carries the
