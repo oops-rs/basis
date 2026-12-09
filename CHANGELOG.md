@@ -5,6 +5,20 @@ All six crates — `basis`, `basis-host`, `basis-tasks`, `basis-acp`,
 live in `docs/adr/`; this file says what changed for someone upgrading.
 Releases before 0.15.0 are described by their tags and ADRs only.
 
+## 0.27.6 — 2026-12-09
+
+Fix. Requires Mentra 0.38.2.
+
+- A Code Mode run no longer fails with an HTTP 400 after automatic
+  compaction. When compaction ran after a script's child tool calls, Mentra
+  0.38.1 could keep the `code` call's result and drop the assistant call it
+  answers, and chat/completions rejected the next request. Mentra 0.38.2
+  keeps the pair together, and `tests/code_mode_compaction.rs` checks every
+  provider request for paired tool-call IDs across that case.
+- `serde_json` moves to 1.0.157 for RUSTSEC-2026-0649, -0650 and -0659, and
+  the lockfile leaves the yanked `serde` 1.0.229 and `pin-project-lite`
+  0.2.17.
+
 ## 0.27.5 — 2026-11-24
 
 Fix. Requires Mentra 0.38.1.
