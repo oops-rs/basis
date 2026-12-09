@@ -198,7 +198,10 @@ fn answer(mut stream: TcpStream, state: &EndpointState) {
             .violations
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(format!("{violation}\nmessages: {:#}", Value::Array(messages.clone())));
+            .push(format!(
+                "{violation}\nmessages: {:#}",
+                Value::Array(messages.clone())
+            ));
         let body =
             json!({"error": {"message": violation, "type": "invalid_request_error"}}).to_string();
         let _ = stream.write_all(
