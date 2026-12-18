@@ -27,8 +27,9 @@ use std::{
 use async_trait::async_trait;
 use basis::{
     AllowAll, ApprovalAnswer, ApprovalRequest, Approver, Bound, ChildContext, ChildSpec,
-    CollectingSink, SpawnTool, ToolRoster, TurnOptions, approval::ApprovalGate,
-    run::prepare_with_session, tools::SPAWN,
+    CollectingSink, Effort, ProviderRequestOptions, ReasoningOptions, ReasoningSummary, RunProfile,
+    SpawnTool, ToolRoster, TurnOptions, approval::ApprovalGate, run::prepare_with_session,
+    tools::SPAWN,
 };
 use mentra::{
     BuiltinProvider, ContentBlock, ModelInfo, Role, Runtime, RuntimePolicy, Session, TokenUsage,
@@ -99,6 +100,7 @@ struct Asked {
     model: String,
     tools: Vec<String>,
     system: String,
+    provider_request_options: ProviderRequestOptions,
 }
 
 /// Replays a fixed script of assistant turns and remembers what it was sent.
@@ -148,6 +150,7 @@ impl Provider for ScriptedProvider {
                 .as_deref()
                 .map(str::to_string)
                 .unwrap_or_default(),
+            provider_request_options: request.provider_request_options.clone(),
         });
 
         let turn = self
@@ -1218,6 +1221,154 @@ async fn a_childs_rounds_are_what_the_policy_said() {
             "the approver is told how many rounds the child gets"
         );
     }
+}
+
+/// A policy can override a child's reasoning effort or options (or clear them
+/// to the provider's default) without altering the parent's reasoning or
+/// dropping other provider request options, while an inheriting child keeps
+/// the parent's reasoning untouched and adds no `child` preview key.
+#[tokio::test]
+async fn a_childs_reasoning_follows_the_policy_without_moving_the_parent() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let low = ReasoningOptions {
+        effort: Some(Effort::Low.into()),
+        summary: None,
+    };
+    let medium = ReasoningOptions {
+        effort: Some(Effort::Medium.into()),
+        summary: None,
+    };
+    let detailed = ReasoningOptions {
+        effort: Some(Effort::High.into()),
+        summary: Some(ReasoningSummary::Concise),
+    };
+    let parent_options = ProviderRequestOptions {
+        reasoning: Some(low.clone()),
+        tool_search_mode: mentra::provider_core::ToolSearchMode::Hosted,
+        ..Default::default()
+    };
+
+    let (provider, asked) = ScriptedProvider::new(
+        BuiltinProvider::OpenAI,
+        vec![parent_model()],
+        vec![
+            Turn::calling("call-0", "review: inspect the diff"),
+            Turn::saying("review done"),
+            Turn::calling("call-1", "clear: use provider default"),
+            Turn::saying("clear done"),
+            Turn::calling("call-2", "detailed: check with summary"),
+            Turn::saying("detailed done"),
+            Turn::calling("call-3", "plain: inherit parent reasoning"),
+            Turn::saying("plain done"),
+            Turn::saying("parent done"),
+        ],
+    );
+    let detailed_for_policy = detailed.clone();
+    let shared = Arc::new(
+        basis::Runtime::builder()
+            .with_provider_instance(provider)
+            .with_ephemeral_history()
+            .with_child_policy(move |child: &ChildContext<'_>| {
+                if child.prompt().starts_with("review:") {
+                    ChildSpec::inherit().with_effort(Effort::Medium)
+                } else if child.prompt().starts_with("clear:") {
+                    ChildSpec::inherit().with_reasoning(None)
+                } else if child.prompt().starts_with("detailed:") {
+                    ChildSpec::inherit().with_reasoning(Some(detailed_for_policy.clone()))
+                } else {
+                    ChildSpec::inherit()
+                }
+            })
+            .build()
+            .expect("builds offline"),
+    );
+
+    let workspace = offline_workspace(root.path(), shared)
+        .open()
+        .await
+        .expect("opens");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    tokio::time::timeout(
+        NOT_STUCK,
+        workspace
+            .prepare(
+                basis::RunSpec::new("do the thing")
+                    .with_profile(RunProfile::new().with_provider_request_options(parent_options)),
+            )
+            .expect("mints")
+            .execute_with_approver(
+                CollectingSink::new(),
+                Recording {
+                    seen: Arc::clone(&seen),
+                },
+            ),
+    )
+    .await
+    .expect("the run must not hang")
+    .expect("the run completes");
+
+    let requests = Requests(asked).all();
+    assert_eq!(requests.len(), 9, "5 parent rounds + 4 child rounds");
+    // Request order:
+    // 0: parent round 1 -> spawns "review:"
+    // 1: review child (medium)
+    // 2: parent round 2 -> spawns "clear:"
+    // 3: clear child (None)
+    // 4: parent round 3 -> spawns "detailed:"
+    // 5: detailed child (high + concise)
+    // 6: parent round 4 -> spawns "plain:"
+    // 7: plain child (inherits low)
+    // 8: parent round 5 -> final answer
+    for parent_idx in [0, 2, 4, 6, 8] {
+        assert_eq!(
+            requests[parent_idx].provider_request_options.reasoning,
+            Some(low.clone()),
+            "parent round {parent_idx} keeps its own low reasoning"
+        );
+    }
+    assert_eq!(
+        requests[1].provider_request_options.reasoning,
+        Some(medium),
+        "review child gets Effort::Medium"
+    );
+    assert_eq!(
+        requests[3].provider_request_options.reasoning, None,
+        "clear child drops the parent's reasoning to provider default"
+    );
+    assert_eq!(
+        requests[5].provider_request_options.reasoning,
+        Some(detailed),
+        "detailed child gets full ReasoningOptions"
+    );
+    assert_eq!(
+        requests[7].provider_request_options.reasoning,
+        Some(low),
+        "inheriting child keeps the parent's reasoning"
+    );
+    for (idx, req) in requests.iter().enumerate() {
+        assert_eq!(
+            req.provider_request_options.tool_search_mode,
+            mentra::provider_core::ToolSearchMode::Hosted,
+            "request {idx} preserves non-reasoning provider_request_options"
+        );
+    }
+
+    let approvals = seen.lock().expect("not poisoned").clone();
+    assert_eq!(approvals.len(), 4);
+    assert_eq!(
+        approvals[0].input["child"]["reasoning"],
+        json!({ "effort": "medium" })
+    );
+    assert_eq!(approvals[1].input["child"]["reasoning"], json!("cleared"));
+    assert_eq!(
+        approvals[2].input["child"]["reasoning"],
+        json!({ "effort": "high", "summary": "concise" })
+    );
+    assert!(
+        approvals[3].input.get("child").is_none(),
+        "an inheriting child leaves no child key on the preview: {}",
+        approvals[3].input
+    );
 }
 
 /// The policy the code-mode tests share: each prompt prefix names one roster

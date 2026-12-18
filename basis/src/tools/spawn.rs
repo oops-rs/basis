@@ -45,8 +45,8 @@
 //! (`RuleStore::matching_rule`). A `RuleKey { tool_name: "spawn", pattern }` is
 //! therefore a command allowlist expressible as data. A delegation whose child
 //! policy ([`ChildSpec`], D4) overrode something adds a `child` key describing
-//! what the child will be — roster, model, whether the system prompt is
-//! replaced — and only then, so the four-key shape every existing rule was
+//! what the child will be — roster, model, reasoning, max rounds, whether the
+//! system prompt is replaced — and only then, so the four-key shape every existing rule was
 //! written against is untouched on a runtime with no policy. `background`
 //! and `wait` are additive on the same ground.
 //!

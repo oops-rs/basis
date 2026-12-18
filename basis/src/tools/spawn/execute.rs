@@ -28,7 +28,7 @@ use crate::runtime::agents::{AgentRow, AgentTools};
 use super::{
     SpawnTool,
     background::{Children, JoinAtEnd, Kind, Settled},
-    child::ChildSpec,
+    child::{ChildSpec, ReasoningOverride},
     depth::Entered,
     teammate::Teammate,
 };
@@ -461,6 +461,7 @@ async fn spawn_child(
     let ChildSpec {
         roster,
         model,
+        reasoning,
         system,
         max_rounds,
     } = spec;
@@ -523,6 +524,15 @@ async fn spawn_child(
     }
     if let Some(model) = model {
         template = template.with_model(model);
+    }
+    match reasoning {
+        ReasoningOverride::Inherit => {}
+        ReasoningOverride::Set(options) => {
+            template = template.with_reasoning(Some(options));
+        }
+        ReasoningOverride::Clear => {
+            template = template.with_reasoning(None);
+        }
     }
     if let Some(system) = system {
         template = template.with_system(system);

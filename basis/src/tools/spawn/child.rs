@@ -58,10 +58,10 @@
 
 use std::{path::Path, sync::Arc};
 
-use mentra::ModelInfo;
+use mentra::{ModelInfo, ReasoningOptions};
 use serde_json::{Value, json};
 
-use crate::workspace::ToolRoster;
+use crate::{run::Effort, workspace::ToolRoster};
 
 /// What `spawn` knows about a delegation when it consults the child policy.
 ///
@@ -119,8 +119,29 @@ impl<'a> ChildContext<'a> {
     }
 }
 
-/// Which of a child's inherited facts a policy overrides: its roster, model
-/// and voice, and how many rounds it may take.
+/// Whether a [`ChildSpec`] leaves the child's reasoning inherited from its
+/// parent, replaces it, or clears it to the provider's default.
+///
+/// Separate from `Option<ReasoningOptions>` because *inherit the parent's
+/// reasoning* and *clear the parent's reasoning* are distinct outcomes on
+/// mentra's `DisposableSubagentTemplate`: omitting `with_reasoning` inherits,
+/// whereas `with_reasoning(None)` clears.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum ReasoningOverride {
+    #[default]
+    Inherit,
+    Set(ReasoningOptions),
+    Clear,
+}
+
+impl ReasoningOverride {
+    pub(crate) fn is_inherit(&self) -> bool {
+        matches!(self, Self::Inherit)
+    }
+}
+
+/// Which of a child's inherited facts a policy overrides: its roster, model,
+/// reasoning options, voice, and how many rounds it may take.
 ///
 /// [`inherit`](Self::inherit) — every field unset — is today's behavior
 /// byte for byte: the child is spawned as a plain clone of its parent, on the
@@ -132,6 +153,7 @@ impl<'a> ChildContext<'a> {
 pub struct ChildSpec {
     pub(crate) roster: Option<ToolRoster>,
     pub(crate) model: Option<ModelInfo>,
+    pub(crate) reasoning: ReasoningOverride,
     pub(crate) system: Option<String>,
     pub(crate) max_rounds: Option<usize>,
 }
@@ -221,6 +243,42 @@ impl ChildSpec {
         }
     }
 
+    /// Runs the child with `effort` instead of the parent's reasoning options.
+    ///
+    /// Convenience wrapper over [`with_reasoning`](Self::with_reasoning) that
+    /// sets `ReasoningOptions { effort: Some(effort.into()), summary: None }`,
+    /// leaving every other provider request option inherited from the parent.
+    /// Use [`with_reasoning`](Self::with_reasoning) to also set a reasoning
+    /// summary, or pass `None` there to clear the parent's reasoning and fall
+    /// back to the provider's default.
+    #[must_use]
+    pub fn with_effort(self, effort: Effort) -> Self {
+        self.with_reasoning(Some(ReasoningOptions {
+            effort: Some(effort.into()),
+            summary: None,
+        }))
+    }
+
+    /// Replaces the child's reasoning options instead of inheriting the
+    /// parent's.
+    ///
+    /// Maps onto mentra's `DisposableSubagentTemplate::with_reasoning`,
+    /// overriding only `provider_request_options.reasoning` while every other
+    /// provider request option still travels with the parent's clone:
+    ///
+    /// - `Some(options)` sends the child's turns with `options`.
+    /// - `None` clears the parent's reasoning so the child falls back to the
+    ///   provider's default (as distinct from not calling this method, which
+    ///   inherits the parent's reasoning unchanged).
+    #[must_use]
+    pub fn with_reasoning(self, reasoning: Option<ReasoningOptions>) -> Self {
+        let reasoning = match reasoning {
+            Some(options) => ReasoningOverride::Set(options),
+            None => ReasoningOverride::Clear,
+        };
+        Self { reasoning, ..self }
+    }
+
     /// Replaces the child's system prompt wholesale with `system`.
     ///
     /// The whole of the child's own voice: the parent's rendered prompt —
@@ -259,6 +317,7 @@ impl ChildSpec {
     pub(crate) fn is_inherit(&self) -> bool {
         self.roster.is_none()
             && self.model.is_none()
+            && self.reasoning.is_inherit()
             && self.system.is_none()
             && self.max_rounds.is_none()
     }
@@ -272,10 +331,12 @@ impl ChildSpec {
     /// rule was written against. When present, it describes what the child
     /// *will be*, which is what a rule about delegation wants to match:
     /// `roster` as `{"offered": [..]}` for an allow-list or `{"hidden": [..]}`
-    /// for a denylist, `model` as `{"id": .., "provider": ..}`, `max_rounds`
-    /// as the number, `system` as the word `"replaced"` — never the text, because a preview travels
-    /// further than a glance and a system prompt can carry anything the host
-    /// knows.
+    /// for a denylist, `model` as `{"id": .., "provider": ..}`, `reasoning`
+    /// as the serialized [`ReasoningOptions`] object (e.g.
+    /// `{"effort": "medium"}`) or `"cleared"` when cleared to the provider's
+    /// default, `max_rounds` as the number, `system` as the word `"replaced"`
+    /// — never the text, because a preview travels further than a glance and a
+    /// system prompt can carry anything the host knows.
     ///
     /// The model is **provider-qualified**, and that is the load-bearing half
     /// rather than a decoration: a policy may route a child to an entirely
@@ -300,6 +361,15 @@ impl ChildSpec {
                 "model".to_string(),
                 json!({ "id": model.id, "provider": model.provider.as_str() }),
             );
+        }
+        match &self.reasoning {
+            ReasoningOverride::Inherit => {}
+            ReasoningOverride::Set(options) => {
+                child.insert("reasoning".to_string(), json!(options));
+            }
+            ReasoningOverride::Clear => {
+                child.insert("reasoning".to_string(), json!("cleared"));
+            }
         }
         if let Some(roster) = &self.roster {
             let profile = roster.as_profile();
@@ -327,7 +397,56 @@ pub(crate) type ChildPolicy = Arc<dyn Fn(&ChildContext<'_>) -> ChildSpec + Send 
 
 #[cfg(test)]
 mod tests {
+    use mentra::provider_core::ReasoningSummary;
+
     use super::*;
+
+    #[test]
+    fn effort_alone_is_an_override_and_is_described() {
+        let spec = ChildSpec::inherit().with_effort(Effort::Medium);
+        assert!(!spec.is_inherit());
+        assert_eq!(
+            spec.preview_value(),
+            Some(json!({ "reasoning": { "effort": "medium" } }))
+        );
+    }
+
+    #[test]
+    fn reasoning_set_and_clear_are_distinct_from_inherit() {
+        let with_summary = ChildSpec::inherit().with_reasoning(Some(ReasoningOptions {
+            effort: Some(Effort::High.into()),
+            summary: Some(ReasoningSummary::Concise),
+        }));
+        assert!(!with_summary.is_inherit());
+        assert_eq!(
+            with_summary.preview_value(),
+            Some(json!({ "reasoning": { "effort": "high", "summary": "concise" } }))
+        );
+
+        let cleared = ChildSpec::inherit().with_reasoning(None);
+        assert!(!cleared.is_inherit());
+        assert_eq!(
+            cleared.preview_value(),
+            Some(json!({ "reasoning": "cleared" }))
+        );
+
+        let overwritten_clear = ChildSpec::inherit()
+            .with_effort(Effort::High)
+            .with_reasoning(None);
+        assert_eq!(overwritten_clear.reasoning, ReasoningOverride::Clear);
+        assert_eq!(
+            overwritten_clear.preview_value(),
+            Some(json!({ "reasoning": "cleared" }))
+        );
+
+        let overwritten_effort = ChildSpec::inherit()
+            .with_reasoning(None)
+            .with_effort(Effort::Medium);
+        assert_eq!(
+            overwritten_effort.preview_value(),
+            Some(json!({ "reasoning": { "effort": "medium" } }))
+        );
+    }
 
     #[test]
     fn max_rounds_alone_is_an_override_and_is_described() {
