@@ -5,6 +5,22 @@ All six crates — `basis`, `basis-host`, `basis-tasks`, `basis-acp`,
 live in `docs/adr/`; this file says what changed for someone upgrading.
 Releases before 0.15.0 are described by their tags and ADRs only.
 
+## 0.27.7 — 2026-12-18
+
+Additive. Requires Mentra 0.38.3.
+
+- `ChildSpec` can now override a delegated child's reasoning without changing
+  its parent or other provider request options:
+  `ChildSpec::with_effort(Effort)` sets an effort level directly, and
+  `ChildSpec::with_reasoning(Option<ReasoningOptions>)` sets full reasoning
+  options (`Some(...)`) or clears the parent's reasoning to the provider's
+  default (`None`). Leaving both unset still inherits the parent's reasoning
+  unchanged.
+- When a child policy overrides reasoning, the `spawn` approval preview
+  includes `child.reasoning` (the serialized `ReasoningOptions` object when
+  set, or `"cleared"` when cleared); inheriting children still omit the `child`
+  key.
+
 ## 0.27.6 — 2026-12-09
 
 Fix. Requires Mentra 0.38.2.
