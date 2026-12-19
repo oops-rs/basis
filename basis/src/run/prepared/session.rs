@@ -89,33 +89,9 @@ impl PreparedRun {
     where
         A: crate::approval::ToolAuthorizer + 'static,
     {
-        // Destructured rather than updated in place: mentra's `Session` is
-        // consumed by its own `with_tool_authorizer`, so there is no borrow of
-        // this run that could hold the rest of it together across the move.
-        let Self {
-            session,
-            run,
-            bounds,
-            workspace,
-            agent_row,
-            retry_policy,
-            context_snapshot,
-            remote,
-            bindings,
-            remote_spawn,
-        } = self;
-
         Self {
-            session: session.with_tool_authorizer(authorizer),
-            run,
-            bounds,
-            workspace,
-            agent_row,
-            retry_policy,
-            context_snapshot,
-            remote,
-            bindings,
-            remote_spawn,
+            session: self.session.with_tool_authorizer(authorizer),
+            ..self
         }
     }
 

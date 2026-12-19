@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use mentra::RoundStrategy;
 use mentra::runtime::{CancellationToken, ProviderRetry, RunLocals, RunOptions};
 
-use super::{Bounds, RunError};
+use super::{Bounds, RunError, RunSpend};
 use crate::{budget::BudgetPool, runtime::RetryPolicy};
 
 /// Limits and stop signals for a single turn.
@@ -305,9 +305,11 @@ impl TurnOptions {
         let options = RunOptions {
             cancellation: self.cancel,
             stop: self.stop,
-            deadline: self
-                .absolute_deadline
-                .or_else(|| self.bounds.deadline.map(|after| SystemTime::now() + after)),
+            deadline: self.absolute_deadline.or_else(|| {
+                self.bounds
+                    .deadline
+                    .and_then(|after| SystemTime::now().checked_add(after))
+            }),
             tool_budget: self.bounds.tool_budget,
             model_budget: self.model_budget,
             token_budget: self.bounds.token_budget,
@@ -332,47 +334,79 @@ impl TurnOptions {
         }
     }
 }
-/// Fills in whatever `options` left unset from the run's configured bounds.
-///
-/// A caller that passes options in order to attach a cancellation token has
-/// said nothing about limits, and reading that silence as "no deadline" would
-/// unbound a run whose config asked for one.
-pub(super) fn bounded(options: TurnOptions, configured: &TurnOptions) -> TurnOptions {
-    // Cloned rather than moved out, because taking the field would leave
-    // `options` partially moved and the `..options` below could not finish the
-    // job. It is an `Arc` either way.
-    let budget = options.budget.clone().or_else(|| configured.budget.clone());
-    let explicit_deadline =
-        options.absolute_deadline.is_some() || options.bounds.deadline.is_some();
-    let mut bounds = options.bounds.or(configured.bounds);
-    let absolute_deadline = if explicit_deadline {
-        options.absolute_deadline
-    } else {
-        configured.absolute_deadline
-    };
-    if absolute_deadline.is_some() {
-        bounds.deadline = None;
-    }
-
-    TurnOptions {
-        bounds,
-        absolute_deadline,
-        model_budget: options.model_budget.or(configured.model_budget),
-        provider_retry: options.provider_retry.or(configured.provider_retry),
-        retry_budget: options.retry_budget.or(configured.retry_budget),
-        budget,
-        locals: configured.locals.clone().layered(&options.locals),
-        ..options
+fn tighter<T: Ord>(left: Option<T>, right: Option<T>) -> Option<T> {
+    match (left, right) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
     }
 }
 
-/// Refuses a turn whose shared allowance is already spent.
+impl TurnOptions {
+    fn deadline_at(&self, base: SystemTime) -> Result<Option<SystemTime>, RunError> {
+        match (self.absolute_deadline, self.bounds.deadline) {
+            (None, Some(after)) => base
+                .checked_add(after)
+                .map(Some)
+                .ok_or(RunError::DeadlineOutOfRange),
+            (absolute, _) => Ok(absolute),
+        }
+    }
+
+    pub(super) fn within_deadline(
+        mut self,
+        run: &Self,
+        started: SystemTime,
+        now: SystemTime,
+    ) -> Result<Self, RunError> {
+        self.absolute_deadline = tighter(self.deadline_at(now)?, run.deadline_at(started)?);
+        self.bounds.deadline = None;
+        Ok(self)
+    }
+}
+
+/// Resolve both scopes before admission. A turn can spend less than the
+/// remaining run allowance, and never more. Retry preferences still override.
+pub(super) fn bounded(
+    options: TurnOptions,
+    configured: &TurnOptions,
+    spent: RunSpend,
+    started: SystemTime,
+    now: SystemTime,
+) -> Result<TurnOptions, RunError> {
+    let remaining = spent.remaining(configured.bounds);
+    if let Some(limit) = configured.bounds.token_budget
+        && remaining.token_budget == Some(0)
+    {
+        return Err(RunError::BudgetExhausted {
+            limit,
+            spent: spent.usage.total_tokens(),
+        });
+    }
+    let mut options = options.within_deadline(configured, started, now)?;
+    options.bounds.token_budget = tighter(options.bounds.token_budget, remaining.token_budget);
+    options.bounds.tool_budget = tighter(options.bounds.tool_budget, remaining.tool_budget);
+    options.model_budget = tighter(options.model_budget, configured.model_budget);
+    options.provider_retry = options.provider_retry.or(configured.provider_retry);
+    options.retry_budget = options.retry_budget.or(configured.retry_budget);
+    options.locals = configured.locals.clone().layered(&options.locals);
+    options.budget = match (options.budget, &configured.budget) {
+        (Some(turn), Some(run)) => Some(run.narrower(&turn)?),
+        (turn, run) => turn.or_else(|| run.clone()),
+    };
+    drawable(&options)?;
+    Ok(options)
+}
+
+/// Refuses a turn whose token allowance is already spent.
 ///
 /// Checked here — before a header is emitted, before a prompt is sent, before
 /// anything is committed — rather than left to mentra, which would take the
 /// turn, run no rounds, and report the missing assistant message as a provider
 /// error. See [`BudgetPool`] for the whole argument.
 pub(super) fn drawable(options: &TurnOptions) -> Result<(), RunError> {
+    if options.bounds.token_budget == Some(0) {
+        return Err(RunError::BudgetExhausted { limit: 0, spent: 0 });
+    }
     let Some(pool) = &options.budget else {
         return Ok(());
     };
@@ -390,6 +424,17 @@ pub(super) fn drawable(options: &TurnOptions) -> Result<(), RunError> {
 mod tests {
     use super::*;
     use crate::run::RunUsage;
+
+    fn at_start(options: TurnOptions, configured: &TurnOptions) -> TurnOptions {
+        bounded(
+            options,
+            configured,
+            RunSpend::default(),
+            SystemTime::UNIX_EPOCH,
+            SystemTime::UNIX_EPOCH,
+        )
+        .unwrap()
+    }
 
     /// Builds the mentra options for a turn whose provider connection is
     /// nobody's business here: every test below is about a *bound*, and the
@@ -410,9 +455,12 @@ mod tests {
             .with_tool_budget(12);
         let (options, token) = TurnOptions::cancellable();
 
-        let merged = bounded(options, &configured);
+        let merged = at_start(options, &configured);
 
-        assert_eq!(merged.bounds.deadline, Some(Duration::from_secs(600)));
+        assert_eq!(
+            merged.absolute_deadline,
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(600))
+        );
         assert_eq!(merged.bounds.tool_budget, Some(12));
         assert!(merged.cancel.is_some(), "the token still arrives");
         assert!(!token.is_cancelled());
@@ -468,8 +516,8 @@ mod tests {
         let explicit = TurnOptions::default().with_deadline(Duration::from_secs(30));
 
         assert_eq!(
-            bounded(explicit, &configured).bounds.deadline,
-            Some(Duration::from_secs(30))
+            at_start(explicit, &configured).absolute_deadline,
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(30))
         );
     }
 
@@ -551,14 +599,17 @@ mod tests {
             .with_deadline(Duration::from_secs(5))
             .with_model_budget(2)
             .with_retry_budget(1);
-        let merged = bounded(explicit, &configured);
-        assert_eq!(merged.absolute_deadline, None);
-        assert_eq!(merged.bounds.deadline, Some(Duration::from_secs(5)));
+        let merged = at_start(explicit, &configured);
+        assert_eq!(
+            merged.absolute_deadline,
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(5))
+        );
+        assert_eq!(merged.bounds.deadline, None);
         assert_eq!(merged.model_budget, Some(2));
         assert_eq!(merged.provider_retry, Some(configured_retry));
         assert_eq!(merged.retry_budget, Some(1));
 
-        let inherited = bounded(TurnOptions::default().with_token_budget(500), &configured);
+        let inherited = at_start(TurnOptions::default().with_token_budget(500), &configured);
         assert_eq!(inherited.absolute_deadline, Some(configured_deadline));
         assert_eq!(inherited.bounds.deadline, None);
         assert_eq!(inherited.model_budget, Some(8));
@@ -571,9 +622,9 @@ mod tests {
     fn a_prepared_run_is_unbounded_until_it_is_bounded() {
         let unset = TurnOptions::default();
 
-        let merged = bounded(TurnOptions::default(), &unset);
+        let merged = at_start(TurnOptions::default(), &unset);
         assert_eq!(merged.bounds, Bounds::default());
-        assert!(bounded(TurnOptions::default(), &unset).budget.is_none());
+        assert!(at_start(TurnOptions::default(), &unset).budget.is_none());
     }
 
     #[test]
@@ -653,20 +704,72 @@ mod tests {
         let configured = TurnOptions::default().with_budget(pool.clone());
         let (options, _token) = TurnOptions::stoppable();
 
-        assert_eq!(bounded(options, &configured).budget, Some(pool));
+        assert_eq!(at_start(options, &configured).budget, Some(pool));
     }
 
     #[test]
-    fn an_explicit_pool_wins_over_the_configured_one() {
-        let configured = TurnOptions::default().with_budget(BudgetPool::new(1_000));
-        let explicit = BudgetPool::new(50);
+    fn a_turn_can_only_narrow_the_same_pool() {
+        let pool = BudgetPool::new(1_000);
+        let narrow = pool.with_token_allowance(50);
+        for (run, turn) in [(&pool, &narrow), (&narrow, &pool)] {
+            let configured = TurnOptions::default().with_budget(run.clone());
+            let merged = at_start(
+                TurnOptions::default().with_budget(turn.clone()),
+                &configured,
+            );
+            assert_eq!(merged.budget.as_ref(), Some(&narrow));
+        }
+        let now = SystemTime::UNIX_EPOCH;
+        assert!(matches!(
+            bounded(
+                TurnOptions::default().with_budget(BudgetPool::new(10)),
+                &TurnOptions::default().with_budget(pool),
+                RunSpend::default(),
+                now,
+                now
+            ),
+            Err(RunError::DifferentBudgetPool)
+        ));
+    }
 
-        let merged = bounded(
-            TurnOptions::default().with_budget(explicit.clone()),
-            &configured,
+    #[test]
+    fn a_later_turn_cannot_extend_the_run_or_refresh_spent_tools() {
+        let start = SystemTime::UNIX_EPOCH;
+        let now = start + Duration::from_secs(9);
+        let configured = TurnOptions::default()
+            .with_deadline(Duration::from_secs(10))
+            .with_tool_budget(3)
+            .with_token_budget(100);
+        let spent = RunSpend {
+            tool_calls: 2,
+            usage: RunUsage {
+                input_tokens: 30,
+                ..RunUsage::default()
+            },
+        };
+        let explicit = TurnOptions::default()
+            .with_deadline(Duration::from_secs(5))
+            .with_tool_budget(99)
+            .with_token_budget(50);
+        let merged = bounded(explicit, &configured, spent, start, now).unwrap();
+        assert_eq!(
+            merged.absolute_deadline,
+            Some(start + Duration::from_secs(10))
         );
-
-        assert_eq!(merged.budget, Some(explicit));
+        assert_eq!(merged.bounds.tool_budget, Some(1));
+        assert_eq!(merged.bounds.token_budget, Some(50));
+        let later = bounded(TurnOptions::default(), &configured, spent, start, now).unwrap();
+        assert_eq!(later.bounds.token_budget, Some(70));
+        assert!(matches!(
+            bounded(
+                TurnOptions::default().with_deadline(Duration::MAX),
+                &configured,
+                spent,
+                start,
+                now
+            ),
+            Err(RunError::DeadlineOutOfRange)
+        ));
     }
 
     #[test]
@@ -692,8 +795,9 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_with_no_pool_is_always_drawable() {
-        assert!(drawable(&TurnOptions::default().with_token_budget(0)).is_ok());
+    fn a_zero_allowance_refuses_even_without_a_pool() {
+        assert!(drawable(&TurnOptions::default().with_token_budget(0)).is_err());
+        assert!(drawable(&TurnOptions::default()).is_ok());
     }
 
     /// A strategy that proceeds everywhere — enough to prove carriage, since
@@ -744,13 +848,16 @@ mod tests {
         let configured = TurnOptions::default().with_deadline(Duration::from_secs(600));
         let options = TurnOptions::default().with_round_strategy(Arc::new(Quiet));
 
-        let merged = bounded(options, &configured);
+        let merged = at_start(options, &configured);
 
         assert!(
             merged.round_strategy.is_some(),
             "the strategy still arrives"
         );
-        assert_eq!(merged.bounds.deadline, Some(Duration::from_secs(600)));
+        assert_eq!(
+            merged.absolute_deadline,
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(600))
+        );
     }
 
     #[test]
@@ -761,7 +868,7 @@ mod tests {
         // the upstream contract exists to prevent.
         let configured = TurnOptions::default().with_round_strategy(Arc::new(Quiet));
 
-        let merged = bounded(TurnOptions::default(), &configured);
+        let merged = at_start(TurnOptions::default(), &configured);
 
         assert!(merged.round_strategy.is_none());
     }

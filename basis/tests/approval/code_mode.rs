@@ -343,6 +343,8 @@ async fn the_outer_call_and_each_child_spend_the_same_tool_budget() {
     .unwrap()
     .unwrap();
     assert_eq!(report.stopped_by, Some(basis::Bound::ToolBudget));
+    assert_eq!(report.tool_calls, 2);
+    assert_eq!(run.spend().tool_calls, 2);
     assert!(dir.path().join("first").exists());
     assert!(!dir.path().join("second").exists());
     assert!(!dir.path().join("third").exists());

@@ -103,7 +103,7 @@ impl RunUsage {
     /// everywhere, and a total that mixed them would answer no question
     /// exactly.
     pub const fn total_tokens(&self) -> u64 {
-        self.input_tokens + self.output_tokens
+        self.input_tokens.saturating_add(self.output_tokens)
     }
 
     /// This total plus `other`'s — how a caller adds up several runs.
@@ -113,12 +113,16 @@ impl RunUsage {
     #[must_use]
     pub const fn plus(self, other: Self) -> Self {
         Self {
-            input_tokens: self.input_tokens + other.input_tokens,
-            output_tokens: self.output_tokens + other.output_tokens,
-            cache_read_tokens: self.cache_read_tokens + other.cache_read_tokens,
-            cache_creation_tokens: self.cache_creation_tokens + other.cache_creation_tokens,
-            reasoning_tokens: self.reasoning_tokens + other.reasoning_tokens,
-            thoughts_tokens: self.thoughts_tokens + other.thoughts_tokens,
+            input_tokens: self.input_tokens.saturating_add(other.input_tokens),
+            output_tokens: self.output_tokens.saturating_add(other.output_tokens),
+            cache_read_tokens: self
+                .cache_read_tokens
+                .saturating_add(other.cache_read_tokens),
+            cache_creation_tokens: self
+                .cache_creation_tokens
+                .saturating_add(other.cache_creation_tokens),
+            reasoning_tokens: self.reasoning_tokens.saturating_add(other.reasoning_tokens),
+            thoughts_tokens: self.thoughts_tokens.saturating_add(other.thoughts_tokens),
             model_responses: self.model_responses.saturating_add(other.model_responses),
         }
     }
@@ -139,12 +143,14 @@ impl RunUsage {
         };
 
         Self {
-            input_tokens: self.input_tokens + *input_tokens,
-            output_tokens: self.output_tokens + *output_tokens,
-            cache_read_tokens: self.cache_read_tokens + *cache_read_tokens,
-            cache_creation_tokens: self.cache_creation_tokens + *cache_creation_tokens,
-            reasoning_tokens: self.reasoning_tokens + *reasoning_tokens,
-            thoughts_tokens: self.thoughts_tokens + *thoughts_tokens,
+            input_tokens: self.input_tokens.saturating_add(*input_tokens),
+            output_tokens: self.output_tokens.saturating_add(*output_tokens),
+            cache_read_tokens: self.cache_read_tokens.saturating_add(*cache_read_tokens),
+            cache_creation_tokens: self
+                .cache_creation_tokens
+                .saturating_add(*cache_creation_tokens),
+            reasoning_tokens: self.reasoning_tokens.saturating_add(*reasoning_tokens),
+            thoughts_tokens: self.thoughts_tokens.saturating_add(*thoughts_tokens),
             model_responses: self.model_responses.saturating_add(1),
         }
     }
@@ -153,6 +159,55 @@ impl RunUsage {
 fn is_zero(value: &u32) -> bool {
     *value == 0
 }
+/// Cumulative reported tokens and observed tool starts. A durable host can
+/// apply the same charges as a prepared run via its synchronous agent tap.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunSpend {
+    pub usage: RunUsage,
+    pub tool_calls: usize,
+}
+
+impl RunSpend {
+    /// Only usage samples (even a reported zero) and tool starts charge the
+    /// run. A tool merely queued, skipped or refused by a limit costs no start.
+    pub fn charge(event: &mentra::agent::AgentEvent) -> Option<Self> {
+        use mentra::agent::AgentEvent;
+        match event {
+            AgentEvent::UsageReport { .. } => Some(Self {
+                usage: RunUsage::default().recording_agent(event),
+                tool_calls: 0,
+            }),
+            AgentEvent::ToolExecutionStarted { .. } => Some(Self {
+                tool_calls: 1,
+                ..Self::default()
+            }),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn plus(self, other: Self) -> Self {
+        Self {
+            usage: self.usage.plus(other.usage),
+            tool_calls: self.tool_calls.saturating_add(other.tool_calls),
+        }
+    }
+
+    /// Subtract what was observed, preserving unlimited dimensions. The
+    /// caller anchors deadlines separately to the run or task start time.
+    pub fn remaining(self, limits: super::Bounds) -> super::Bounds {
+        super::Bounds {
+            deadline: limits.deadline,
+            tool_budget: limits
+                .tool_budget
+                .map(|n| n.saturating_sub(self.tool_calls)),
+            token_budget: limits
+                .token_budget
+                .map(|n| n.saturating_sub(self.usage.total_tokens())),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

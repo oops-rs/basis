@@ -11,11 +11,7 @@
 //!    prompt goes out, the endpoint is never contacted, and the conversation is
 //!    left as it was.
 //!
-//! The second exists because of the fourth test here, which pins what mentra
-//! does with `token_budget: Some(0)` — the alternative basis rejected. That
-//! behavior is upstream and could change; if it does, this test says so, and the
-//! reasoning written on `BudgetPool` needs revisiting rather than quietly
-//! becoming wrong.
+//! An empty allowance at any scope must leave the prompt uncommitted.
 //!
 //! The endpoint is the one `tests/workspace.rs` uses, with a usage report added
 //! to the stream — loopback, no name resolved, no packet off the machine.
@@ -191,53 +187,29 @@ async fn a_pool_that_runs_dry_ends_the_remaining_runs_minting() {
 }
 
 #[tokio::test]
-async fn a_zero_token_budget_is_what_refusing_avoids() {
-    // Pinning the upstream behavior `BudgetPool` chose against. mentra checks
-    // `reported >= budget`, so a budget of zero is already crossed before the
-    // first round: the run ends gracefully having done nothing, owes its caller
-    // a final assistant message it never got, and surfaces as "run completed
-    // without a final assistant message" — a provider-shaped failure for an
-    // accounting decision, with the prompt left committed.
-    //
-    // One part of that has since improved: mentra records which bound ended a
-    // run, so the report names the token budget even though the message still
-    // does not. What refusing avoids is narrower for it and no less real — a
-    // turn that spent a slot in the conversation on nothing, failing over a
-    // limit it could have been told about before the prompt went out.
-    //
-    // If this ever stops being true, the argument on `BudgetPool` for refusing
-    // instead needs rewriting rather than silently going stale.
+async fn a_zero_token_budget_refuses_before_committing_a_prompt() {
     let endpoint = ScriptedEndpoint::start();
     let workspace = workspace_on(&endpoint).await;
-
-    let mut run = workspace.prepare("go").expect("mints");
-    let report = run
-        .execute_with_approver_and_options(
-            CollectingSink::default(),
-            AllowAll,
+    for (spec, options) in [
+        (
+            RunSpec::new("go").with_token_budget(0),
+            TurnOptions::default(),
+        ),
+        (
+            RunSpec::new("go"),
             TurnOptions::default().with_token_budget(0),
-        )
-        .await
-        .expect("the turn is taken rather than refused");
-
-    let RunOutcome::Error { message } = &report.outcome else {
-        panic!("a zero-budget turn does not answer");
-    };
-    assert!(
-        message.contains("without a final assistant message"),
-        "the failure reads as a provider problem: {message}"
-    );
-    assert_eq!(
-        report.stopped_by,
-        Some(basis::Bound::TokenBudget),
-        "though the bound names itself, which is what tells the two apart"
-    );
-    assert_eq!(endpoint.served(), 0, "no round ever ran");
-    assert_eq!(
-        run.history().len(),
-        1,
-        "yet the prompt stayed in the conversation, unanswered"
-    );
+        ),
+        (BudgetPool::new(0).spec("go"), TurnOptions::default()),
+    ] {
+        let mut run = workspace.prepare(spec).unwrap();
+        let failure = run
+            .execute_with_approver_and_options(CollectingSink::default(), AllowAll, options)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.stopped_by(), Some(basis::Bound::TokenBudget));
+        assert!(run.history().is_empty());
+        assert_eq!(endpoint.served(), 0);
+    }
 }
 
 #[tokio::test]
@@ -445,4 +417,66 @@ fn read_http_request(stream: &mut TcpStream) -> String {
     }
 
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[tokio::test]
+async fn run_and_turn_allowances_have_different_lifetimes() {
+    let limit = ROUND_COST + 1;
+    for run_limit in [false, true] {
+        let endpoint = ScriptedEndpoint::start();
+        let workspace = workspace_on(&endpoint).await;
+        let spec = if run_limit {
+            RunSpec::new("go").with_token_budget(limit)
+        } else {
+            RunSpec::new("go")
+        };
+        let mut run = workspace.prepare(spec).unwrap();
+        for i in 0..3 {
+            let result = run
+                .send_with_options(
+                    "same question",
+                    basis::NullSink,
+                    AllowAll,
+                    TurnOptions::default().with_token_budget(if run_limit {
+                        u64::MAX
+                    } else {
+                        limit
+                    }),
+                )
+                .await;
+            if run_limit && i == 2 {
+                let error = result.expect_err("the run cannot start a third turn");
+                assert_eq!(error.stopped_by(), Some(basis::Bound::TokenBudget));
+                assert!(
+                    matches!(error, RunError::BudgetExhausted { limit: cap, spent } if cap == limit && spent == 2 * ROUND_COST)
+                );
+            } else {
+                assert!(result.unwrap().succeeded());
+            }
+        }
+        assert_eq!(endpoint.served(), if run_limit { 2 } else { 3 });
+        assert_eq!(run.history().len(), if run_limit { 4 } else { 6 });
+    }
+}
+
+#[tokio::test]
+async fn a_shared_pool_does_not_replace_the_run_limit() {
+    let endpoint = ScriptedEndpoint::start();
+    let workspace = workspace_on(&endpoint).await;
+    let pool = BudgetPool::new(4 * ROUND_COST);
+    let mut run = workspace
+        .prepare(pool.spec("one").with_token_budget(ROUND_COST))
+        .unwrap();
+    let first = run
+        .execute_with_approver(basis::NullSink, AllowAll)
+        .await
+        .unwrap();
+    assert!(first.succeeded());
+    assert!(matches!(
+        run.send_with_options("two", basis::NullSink, AllowAll, TurnOptions::default())
+            .await,
+        Err(RunError::BudgetExhausted { .. })
+    ));
+    assert_eq!(pool.spent(), ROUND_COST);
+    assert_eq!(endpoint.served(), 1);
 }

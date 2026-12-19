@@ -69,7 +69,7 @@
 use mentra::{compaction::CompactionBounds, runtime::is_transient_runtime_error};
 use tokio::sync::broadcast::error::TryRecvError;
 
-use super::{Event, EventSink, PreparedRun, RunError, TurnOptions, bounded};
+use super::{Event, EventSink, PreparedRun, RunError, TurnOptions};
 
 /// What a summarizing pass did.
 ///
@@ -218,12 +218,9 @@ impl PreparedRun {
         sink: &mut S,
         options: TurnOptions,
     ) -> Result<Option<Compacted>, RunError> {
-        // Resolved through the turn's own merge and its own conversion, so the
-        // deadline a compaction honors is the one a turn would have honored:
-        // an absolute instant wins over a relative one, and there is no second
-        // opinion here about which.
-        let bounds =
-            CompactionBounds::from_run_options(&self.run_options(bounded(options, &self.bounds)));
+        let now = std::time::SystemTime::now();
+        let options = options.within_deadline(&self.bounds, self.started.unwrap_or(now), now)?;
+        let bounds = CompactionBounds::from_run_options(&self.run_options(options));
 
         // Subscribed before the pass rather than after, because a broadcast
         // receiver only sees what is sent once it exists.

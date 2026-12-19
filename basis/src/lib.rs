@@ -160,8 +160,8 @@ pub use run::{
     OutputFailure, OutputReport, OutputReservation, OutputSpec, OutputStatus, PreparedRun,
     PromptPart, ReasoningChange, ReasoningOptions, ReasoningSummary, RoundAdjustment,
     RoundBoundary, RoundContext, RoundDecision, RoundStrategy, RoundToolResult, RunContext,
-    RunFailure, RunFailureCategory, RunLocals, RunReport, RunUsage, TaggedEvent, TaggedSink,
-    TurnOptions, run, run_with_approver,
+    RunFailure, RunFailureCategory, RunLocals, RunReport, RunSpend, RunUsage, TaggedEvent,
+    TaggedSink, TurnOptions, run, run_with_approver,
 };
 pub use runtime::{Runtime, RuntimeBuilder, ToolResultPolicy};
 pub use shell::ShellAccess;

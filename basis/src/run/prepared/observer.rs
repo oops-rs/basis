@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use mentra::{ContentBlock, Role, Session, agent::AgentEvent, runtime::RunOptions};
 
 use super::{Ended, PreparedRun, RunUsage};
-use crate::OutputStatus;
+use crate::{OutputStatus, RunSpend};
 
 /// Keeps one [`PreparedRun`](super::PreparedRun) agent-event tap registered.
 ///
@@ -30,8 +30,7 @@ impl AgentEventTapGuard {
 /// each turn prevents an old answer from becoming this turn's fallback.
 #[derive(Default)]
 struct Facts {
-    usage: RunUsage,
-    tool_calls: usize,
+    spend: RunSpend,
     finished: bool,
     committed: bool,
     attempted: bool,
@@ -41,10 +40,6 @@ struct Facts {
 impl Facts {
     fn observe(&mut self, event: &AgentEvent, terminal: Option<&str>) {
         match event {
-            AgentEvent::UsageReport { .. } => self.usage = self.usage.recording_agent(event),
-            AgentEvent::ToolExecutionStarted { .. } => {
-                self.tool_calls = self.tool_calls.saturating_add(1);
-            }
             AgentEvent::AssistantMessageCommitted { message } => {
                 self.committed = true;
                 if let Some(terminal) = terminal {
@@ -103,20 +98,24 @@ impl Observation {
         let shared = Arc::clone(&facts);
         let typed = terminal.is_some();
         let name = terminal.map(str::to_owned);
+        let cumulative = Arc::clone(&run.spend);
         let tap = run.register_agent_event_tap(move |event| {
-            if !matches!(
-                event,
-                AgentEvent::UsageReport { .. }
-                    | AgentEvent::ToolExecutionStarted { .. }
-                    | AgentEvent::AssistantMessageCommitted { .. }
-                    | AgentEvent::RunFinished
-            ) {
-                return;
+            if let Some(charge) = RunSpend::charge(event) {
+                let mut facts = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                facts.spend = facts.spend.plus(charge);
+                let mut total = cumulative.lock().unwrap_or_else(PoisonError::into_inner);
+                *total = total.plus(charge);
+            } else if typed
+                && matches!(
+                    event,
+                    AgentEvent::AssistantMessageCommitted { .. } | AgentEvent::RunFinished
+                )
+            {
+                shared
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .observe(event, name.as_deref());
             }
-            shared
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .observe(event, name.as_deref());
         });
         Self { tap, facts, typed }
     }
@@ -142,6 +141,6 @@ impl Observation {
         let status = self
             .typed
             .then(|| facts.typed_status(session, ended, options));
-        (facts.usage, facts.tool_calls, status)
+        (facts.spend.usage, facts.spend.tool_calls, status)
     }
 }

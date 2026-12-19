@@ -29,15 +29,23 @@ pub enum RunError {
     #[error("prompt is empty")]
     EmptyPrompt,
 
-    /// The shared allowance this turn draws on has nothing left.
+    /// The turn, prepared run or shared pool has no remaining token allowance.
     ///
     /// A decision rather than a failure of the work, which is why it is its own
     /// variant: a caller fanning out over a [`BudgetPool`](crate::BudgetPool)
     /// stops minting on this, where it would retry on a provider error. Raised
     /// before the prompt is sent and before the stream opens, so the
     /// conversation is left exactly as it was.
-    #[error("the shared token budget is spent: {spent} of {limit} tokens reported")]
+    #[error("the token budget is spent: {spent} of {limit} tokens reported")]
     BudgetExhausted { limit: u64, spent: u64 },
+
+    /// Mentra can charge one live token counter. A turn may narrow the
+    /// configured pool with a view backed by that same counter.
+    #[error("turn and run must draw on the same budget pool")]
+    DifferentBudgetPool,
+
+    #[error("the deadline exceeds the system clock range")]
+    DeadlineOutOfRange,
 
     #[error("no session to resume")]
     NoSuchSession,

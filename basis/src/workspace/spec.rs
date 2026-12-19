@@ -188,7 +188,9 @@ impl RunSpec {
         }
     }
 
-    /// The bounds this spec puts on every turn the run performs.
+    /// The limits installed on the prepared run. It subtracts earlier turns'
+    /// spend before every call and anchors the deadline on first admission.
+    /// Use [`TurnOptions`] directly for a fresh limit on a single call.
     ///
     /// Limits only. Cancellation and the graceful stop signal are per-call
     /// things a caller holds a token for, not configuration, so they stay at

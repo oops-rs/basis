@@ -127,7 +127,10 @@ pub(super) async fn prompt(
                 _ => "the turn failed".to_string(),
             }),
         },
-        Err(error) => Ended::Failed(error.to_string()),
+        Err(error) => match error.stopped_by() {
+            Some(bound) => Ended::Bounded(bound),
+            None => Ended::Failed(error.to_string()),
+        },
     };
 
     stop_reason_for(ended, cancelled.is_some_and(|token| token.is_cancelled()))

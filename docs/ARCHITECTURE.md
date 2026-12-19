@@ -182,6 +182,14 @@ protocol- and transport-free.
 
 ### Turn completion and observation
 
+A prepared run accumulates reported spend across its turns. `RunSpec` limits
+the whole run. `TurnOptions` narrows a single turn. The earlier deadline wins,
+with the run clock anchored at first admission. An exhausted token allowance
+at any scope refuses a new prompt before the header. A zero tool allowance
+still allows a text answer. A turn may narrow the same shared pool with a
+view. Selecting a different pool would detach the run's accounting and is
+refused. `PreparedRun::spend` includes observed work on failed turns.
+
 Event schema 4 includes `model_budget` in `stopped_by` for the SDK's per-turn
 model request limit. Retries count. The CLI exposes deadline, tool and token
 limits. A preflight refusal can be classified via `RunError::stopped_by`.

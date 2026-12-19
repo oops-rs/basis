@@ -7,7 +7,10 @@
 //! whole pipeline against a scripted runtime, so the event contract is checked
 //! without a network call.
 
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::SystemTime,
+};
 
 use mentra::{Session, runtime::RunOptions};
 use tokio::sync::oneshot;
@@ -21,8 +24,7 @@ use self::{
 use super::{
     Bound, Effort, EventSink, ModelInfo, OutputAttempt, OutputAttemptReport, OutputDecision,
     OutputFailure, OutputReport, OutputReservation, OutputSpec, ReasoningOptions, RunError,
-    RunReport, RunUsage, TurnOptions,
-    turn::{bounded, drawable},
+    RunReport, RunSpend, RunUsage, TurnOptions, turn::bounded,
 };
 use crate::{
     approval::Approver,
@@ -76,6 +78,8 @@ pub struct PreparedRun {
     session: Session,
     run: RunContext,
     bounds: TurnOptions,
+    started: Option<SystemTime>,
+    spend: Arc<Mutex<RunSpend>>,
     /// The workspace that minted this run, when the run is what keeps it
     /// alive ([`with_workspace`](Self::with_workspace)); `None` for a caller
     /// that holds the workspace itself.
@@ -165,6 +169,8 @@ impl PreparedRun {
             session,
             run,
             bounds: TurnOptions::default(),
+            started: None,
+            spend: Arc::default(),
             workspace: None,
             agent_row: None,
             retry_policy: RetryPolicy::default(),
@@ -312,7 +318,8 @@ impl PreparedRun {
         run_options
     }
 
-    /// Sets what every turn on this run may spend.
+    /// Replaces this run's total limits and per-call defaults. Already
+    /// observed spend and the first admission time stay with the run.
     ///
     /// [`Workspace`](crate::Workspace) installs [`RunSpec`](crate::RunSpec)'s
     /// bounds here at mint; a host that built its own session says so itself.
@@ -323,7 +330,13 @@ impl PreparedRun {
         Self { bounds, ..self }
     }
 
-    /// What every turn on this run may spend.
+    /// Cumulative spend observed since prepare or resume. The synchronous
+    /// tap also counts failed turns and work before a future was dropped.
+    pub fn spend(&self) -> RunSpend {
+        *self.spend.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Configured totals and defaults, before subtracting [`Self::spend`].
     pub const fn bounds(&self) -> &TurnOptions {
         &self.bounds
     }
@@ -551,15 +564,21 @@ impl PreparedRun {
 
     /// All execution paths enter here. Only a continuation has no new input.
     fn begin<S: EventSink, A: Approver>(
-        &self,
+        &mut self,
         parts: Option<&[PromptPart]>,
         sink: S,
         approver: A,
         options: TurnOptions,
         terminal: Option<&str>,
     ) -> Result<Turn<S>, RunError> {
-        let options = bounded(options, &self.bounds);
-        drawable(&options)?;
+        let now = SystemTime::now();
+        let options = bounded(
+            options,
+            &self.bounds,
+            self.spend(),
+            self.started.unwrap_or(now),
+            now,
+        )?;
         if parts.is_some_and(prompt::says_nothing) {
             return Err(RunError::EmptyPrompt);
         }
@@ -569,6 +588,7 @@ impl PreparedRun {
 
         let mut sink = sink;
         sink.emit(self.header_now(&session_id))?;
+        self.started.get_or_insert(now);
 
         let (done, done_rx) = oneshot::channel();
         let forwarder = tokio::spawn(async move {

@@ -1009,6 +1009,37 @@ async fn a_working_turn_that_settles_for_prose_produces_no_value() {
 }
 
 #[tokio::test]
+async fn a_typed_answer_uses_the_run_tool_allowance_across_calls() {
+    let dir = workspace();
+    let (_runtime, run) = prepared(
+        &dir,
+        ForcedToolProvider::answering(json!({"verdict": "ship", "findings": []}))
+            .reporting_usage(7, 3),
+    );
+    let mut run = run.with_bounds(TurnOptions::default().with_tool_budget(1));
+    run.output::<Review, _, _>("first", review_spec(), basis::NullSink, AllowAll)
+        .await
+        .unwrap();
+    let failure = run
+        .output_with_options::<Review, _, _>(
+            "second",
+            review_spec(),
+            basis::NullSink,
+            AllowAll,
+            TurnOptions::default().with_tool_budget(5),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.report.unwrap().stopped_by, Some(Bound::ToolBudget));
+    assert_eq!(run.spend().tool_calls, 1);
+    assert_eq!(
+        run.spend().usage.total_tokens(),
+        20,
+        "the refused tool followed a model response"
+    );
+}
+
+#[tokio::test]
 async fn a_rejected_candidate_followed_by_prose_is_not_a_prose_fallback() {
     let dir = workspace();
     let provider = ScriptedModel::new(vec![

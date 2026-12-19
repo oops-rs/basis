@@ -1,10 +1,8 @@
 //! The three limits a run may carry, said once.
 //!
 //! [`RunSpec`](crate::RunSpec) bounds a run, [`TurnOptions`](super::TurnOptions)
-//! bounds one call, and before this type each spelled the same three fields
-//! out again. One value means the pair cannot drift, and the merge in
-//! [`bounded`](super::turn::bounded) — explicit wins, configured fills in —
-//! is written against one type instead of three fields at a time.
+//! bounds one call. The effective allowance is the smaller of the
+//! remaining run limit and the current call's limit.
 
 use std::time::Duration;
 
@@ -68,10 +66,8 @@ impl Bounds {
 
     /// Fills in whatever `self` leaves unset from `fallback`.
     ///
-    /// The merge `bounded` (in `run::turn`) resolves a turn with: an
-    /// explicit bound wins, a configured one fills the silence, and unset
-    /// stays unset. Reading a caller's silence as "no deadline" would unbound
-    /// a run whose config asked for one.
+    /// This is a configuration fallback. During execution overlapping
+    /// limits both apply (ADR-0054).
     #[must_use]
     pub fn or(self, fallback: Self) -> Self {
         Self {

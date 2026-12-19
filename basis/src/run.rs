@@ -53,7 +53,7 @@ pub use sink::{
     NullSink, TaggedEvent, TaggedSink,
 };
 pub use turn::TurnOptions;
-pub use usage::RunUsage;
+pub use usage::{RunSpend, RunUsage};
 
 /// Recoverability classification for a retained [`RunFailure`].
 pub use mentra::error::ErrorCategory as RunFailureCategory;

@@ -94,16 +94,18 @@ pub(crate) async fn execute_run(args: RunArgs) -> Result<ExitCode, String> {
     // so there is nothing left for this function to say afterwards.
     let run = workspace.prepare(spec).map_err(|error| error.to_string())?;
     let mut run = gated(run, args.approve);
-    let report = run
+    let report = match run
         .execute_with_approver(JsonlWriter::new(io::stdout()), approver)
         .await
-        .map_err(|error| error.to_string())?;
+    {
+        Ok(report) => report,
+        Err(error) if error.stopped_by().is_some() => {
+            eprintln!("{error}");
+            return Ok(ExitCode::from(crate::exit::EXIT_BOUNDED));
+        }
+        Err(error) => return Err(error.to_string()),
+    };
 
-    // This route mints and never resumes, and there is no longer a durable
-    // row to worry about outliving it: mentra 0.27 remembers a "…for this
-    // session" answer into `PermissionRuleScope::Process` (mentra#53), a rung
-    // owned by this run's own live session and never written to the store.
-    // The process exiting is what ends it; nothing here has to.
     // JSONL is the requested artifact on this route. A failed delivery
     // matters to the CLI even when the model completed successfully.
     if let Some(failure) = &report.delivery.failure {

@@ -99,18 +99,8 @@ use crate::{
 /// and it is stated once at the point where money would be spent, so a run
 /// minted while the pool was full and driven after it drained still gets it.
 ///
-/// The alternative was to let it through with a zero budget, and it is worth
-/// recording why not. mentra checks `reported >= budget`, so `Some(0)` is
-/// already crossed before the first round: the run ends gracefully having done
-/// nothing, and because it owes its caller a final assistant message that never
-/// arrived, it surfaces as `EmptyAssistantResponse` — a provider-shaped error
-/// for an accounting decision, with the user's prompt left committed to the
-/// transcript. The report does name
-/// [`Bound::TokenBudget`](crate::Bound::TokenBudget) now that mentra records
-/// which bound ended a run, so the error is at least not mistaken for a broken
-/// provider; the wasted turn and the stranded prompt are what refusing still
-/// avoids. `basis/tests/budget.rs` pins that upstream behavior so the
-/// reasoning stays checkable.
+/// A zero turn or run allowance is refused at the same point. This avoids
+/// committing a prompt if there is no allowance for even one model round.
 ///
 /// A run already *underway* when the pool drains is stopped rather than
 /// refused: it ends at its next round boundary, keeps what it committed, and
@@ -278,6 +268,16 @@ impl BudgetPool {
             .unwrap_or_else(|spent| spent);
 
         previous.saturating_add(tokens)
+    }
+
+    pub(crate) fn narrower(&self, other: &Self) -> Result<Self, crate::RunError> {
+        if !Arc::ptr_eq(&self.spent, &other.spent) {
+            return Err(crate::RunError::DifferentBudgetPool);
+        }
+        Ok(Self {
+            limit: self.limit.min(other.limit),
+            spent: Arc::clone(&self.spent),
+        })
     }
 
     /// The accounting handle to give mentra, so a run reports into this pool.
