@@ -26,6 +26,19 @@ while it runs ([Remote agents stay live](#remote-agents-stay-live)).
 Off, it drops that client and the `a2a-lf` wire types with it, because mentra gates them
 behind its own `a2a` feature.
 
+## Choose the source of context
+
+For a repository agent, open its path. For an application agent, pass a private
+runtime recipe, model and tool roster and call `without_discovery()`. The path
+must exist in both cases. Discovery controls the files Basis looks up. A host
+can still pass explicit inputs, including its configuration and tools.
+
+[The offline example](../basis/examples/explicit_host.rs) supplies a provider,
+disables file tools and shell commands, and allows one application tool.
+It uses the same SDK as a live host, including typed output and a cumulative
+run allowance. Replace `Offline` and `model()` with your own provider and
+model to use the same setup in an application.
+
 ## A workspace opens once and mints runs
 
 Opening a workspace settles everything that belongs to the repository rather than to the

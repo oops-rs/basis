@@ -173,6 +173,25 @@ basis serve --a2a 127.0.0.1:8080
 
 ## Embed in Rust
 
+Choose how the host supplies the agent's context.
+
+| Input | Entry point | Example |
+|---|---|---|
+| Repository conventions | `Workspace::open(path)` | [Repository agent](basis/examples/embed.rs) |
+| Host-owned provider, model and tools | `Workspace::builder(path).without_discovery()` with a private runtime | [Explicit host](basis/examples/explicit_host.rs) |
+
+Run the second example from this checkout without credentials or a network
+connection to a model. A scripted provider calls a native tool and submits
+a typed answer. The prepared run keeps the tool alive after its workspace
+goes out of scope.
+
+```sh
+cargo run --locked -p basis --no-default-features --example explicit_host
+# Orchard (2 calls, 20 tokens)
+```
+
+### Install the SDK
+
 Add `basis` to your application's `Cargo.toml`:
 
 ```toml
