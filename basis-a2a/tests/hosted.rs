@@ -2,6 +2,8 @@
 //! seam — the bindings, the card, principals, streams, the quota, hops,
 //! restarts — works for a hosted task as it does for a `basis-tasks` one.
 
+#[path = "hosted/admission.rs"]
+mod admission;
 #[path = "support/fake_host.rs"]
 mod fake_host;
 #[path = "support/harness.rs"]

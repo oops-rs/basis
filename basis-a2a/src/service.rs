@@ -185,8 +185,6 @@ struct Inner {
     /// How long a task may run, before its caller's deadline clamps it.
     task_deadline: Duration,
     streams: Arc<Streams>,
-    /// Serializes the live-task quota check with the insertion it admits.
-    admission: tokio::sync::Mutex<()>,
     /// Every task this process is driving. Absent for a task nobody here is
     /// driving.
     drivers: Mutex<HashMap<String, Driver>>,
@@ -332,7 +330,6 @@ impl A2aService {
                 live_task_quota,
                 task_deadline: task_deadline.unwrap_or(basis_tasks::DEFAULT_DEADLINE),
                 streams: Streams::new(stream_cap),
-                admission: tokio::sync::Mutex::new(()),
                 drivers: Mutex::new(HashMap::new()),
                 stop,
                 workflows,

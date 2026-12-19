@@ -110,11 +110,6 @@ impl A2aService {
         let rendered = parts::render(&message, inbox.as_deref())?;
         let inbound = hops::inbound(&message)?;
         hops::check_cap(inbound, self.inner.hop_cap)?;
-        // The conversation's last task is not judged by this message's
-        // workflows: a caller may narrow one message to a single workflow,
-        // which withdraws nothing from the task before it.
-        let (context_id, latest) = self.conversation(caller, &message)?;
-
         // Checked before anything is spawned, so a refused webhook leaves no
         // task behind it.
         let webhook = configuration.task_push_notification_config;
@@ -122,15 +117,40 @@ impl A2aService {
             self.check_webhook(webhook).await?;
         }
 
-        // Held from the quota check to the record's insertion, so two sends
-        // at once cannot both take the last place.
-        let _admission = self.inner.admission.lock().await;
-        let live = self.live_tasks(caller).await;
-        if live >= self.inner.live_task_quota {
+        // A context has its own queue. Read its predecessor after taking
+        // our place in that queue and keep it until durable publication.
+        let previous = match message.context_id.as_deref() {
+            None => None,
+            Some(context) => Some(
+                self.inner
+                    .index
+                    .predecessor(caller, context)
+                    .await
+                    .ok_or_else(|| {
+                        A2AError::invalid_params(format!(
+                            "contextId {context} is not one this server issued"
+                        ))
+                    })?,
+            ),
+        };
+        let context_id = message.context_id.unwrap_or_else(a2a::new_context_id);
+        let sequence = previous
+            .as_ref()
+            .map_or(0, |p| p.sequence)
+            .checked_add(1)
+            .ok_or_else(|| internal("context order exhausted"))?;
+        let latest = previous.as_ref().map(|p| &p.key);
+
+        let slot = self.inner.index.reserve(caller);
+        let available = self.inner.live_task_quota.saturating_sub(slot.earlier);
+        if available == 0
+            || (slot.unsettled.len() >= available
+                && self.live_tasks(&slot.unsettled).await >= available)
+        {
             return Err(A2AError::unsupported_operation(format!(
-                "principal {} has {live} tasks still running, the most this agent runs at once \
-                 for one caller; wait for one to settle, or cancel one",
-                caller.name()
+                "principal {} has {} tasks still running or starting. Wait for one to settle, or cancel one",
+                caller.name(),
+                self.inner.live_task_quota
             )));
         }
         let accepted_ms = now_ms();
@@ -160,7 +180,7 @@ impl A2aService {
                 spawn::spawn(
                     backend,
                     &prompt,
-                    latest.as_ref(),
+                    latest,
                     inbound,
                     accepted_ms,
                     self.inner.task_deadline,
@@ -169,10 +189,11 @@ impl A2aService {
                 .await?
             }
             Backend::Hosted(host) => {
-                let continues = latest
-                    .as_ref()
-                    .map(|latest| host_id_of(latest).map(str::to_string))
-                    .transpose()?;
+                let continues = match latest {
+                    Some(Key::Hosted(id)) => Some(id.clone()),
+                    Some(Key::Tasks(_)) => return Err(internal("expected a hosted context")),
+                    None => None,
+                };
                 let start = HostedStart {
                     task_id: uuid::Uuid::new_v4().simple().to_string(),
                     principal: caller.name().to_string(),
@@ -210,7 +231,7 @@ impl A2aService {
                 started
             }
         };
-        let record = Record::keyed(
+        let mut record = Record::keyed(
             started.id,
             started.key,
             caller,
@@ -222,7 +243,9 @@ impl A2aService {
         .with_parts((!rendered.only_text).then_some(message.parts))
         .with_hops(inbound.hop, started.deadline_ms)
         .with_workflows(bound);
-        self.inner.index.insert(record.clone()).map_err(internal)?;
+        record.sequence = sequence;
+        slot.publish(&record).map_err(internal)?;
+        drop(previous);
         // Stored before the task is driven, so its first change of status is
         // already one the webhook hears about. A store that fails still
         // leaves the task driven: it was accepted, and `ListTasks` finds it.
@@ -339,64 +362,25 @@ impl A2aService {
         Ok(record)
     }
 
-    /// Which conversation `message` belongs to: the one its `contextId`
-    /// names — with the latest task in it, which a follow-up continues — or
-    /// a new one.
-    fn conversation(
-        &self,
-        caller: &Principal,
-        message: &Message,
-    ) -> Result<(String, Option<Record>), A2AError> {
-        match &message.context_id {
-            None => Ok((a2a::new_context_id(), None)),
-            Some(context_id) => {
-                // Another principal's context is as unknown as one never
-                // issued: naming it continues nothing and reveals nothing.
-                let latest = self
-                    .inner
-                    .index
-                    .latest_in(caller, context_id)
-                    .ok_or_else(|| {
-                        A2AError::invalid_params(format!(
-                            "contextId {context_id} is not one this server issued"
-                        ))
-                    })?;
-                Ok((context_id.to_string(), Some(latest)))
-            }
-        }
-    }
-
-    /// How many of `caller`'s tasks have not settled — read off the backend
-    /// too: a task its backend says has settled has, whether or not its
-    /// driver has recorded so yet. A task whose standing cannot be read
-    /// counts as live.
-    async fn live_tasks(&self, caller: &Principal) -> usize {
-        let unsettled = self.inner.index.unsettled_owned(caller);
-        match self.backend() {
-            Backend::Tasks(backend) => unsettled
-                .iter()
-                .filter(|record| {
-                    !record
-                        .handle()
-                        .is_some_and(|handle| matches!(backend.tasks.terminal(handle), Ok(Some(_))))
-                })
-                .count(),
-            Backend::Hosted(host) => {
-                let mut live = 0;
-                for record in &unsettled {
-                    let settled = match record.host_id() {
-                        Some(id) => {
-                            matches!(host.standing(id).await, Ok(standing) if standing.is_terminal())
-                        }
-                        None => false,
-                    };
-                    if !settled {
-                        live += 1;
-                    }
+    /// Check backend state only when the index alone cannot prove capacity.
+    /// Failed lookups conservatively count as live.
+    async fn live_tasks(&self, unsettled: &[Key]) -> usize {
+        let mut live = 0;
+        for key in unsettled {
+            let settled = match (self.backend(), key) {
+                (Backend::Tasks(backend), Key::Tasks(handle)) => {
+                    matches!(backend.tasks.terminal(handle), Ok(Some(_)))
                 }
-                live
+                (Backend::Hosted(host), Key::Hosted(id)) => {
+                    matches!(host.standing(id).await, Ok(status) if status.is_terminal())
+                }
+                _ => false,
+            };
+            if !settled {
+                live += 1;
             }
         }
+        live
     }
 }
 

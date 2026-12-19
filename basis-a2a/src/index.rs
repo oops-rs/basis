@@ -20,8 +20,10 @@
 //! every `basis-tasks` one is still a basis task, still listed and still
 //! resumable by the CLI, and a hosted one is still its host's.
 
+mod admission;
+
+use admission::Entries;
 use std::{
-    collections::HashMap,
     fs, io,
     io::Write,
     path::{Path, PathBuf},
@@ -71,6 +73,8 @@ pub(crate) struct Record {
     /// history then shows what was sent, not what the model was handed.
     pub(crate) parts: Option<Vec<Part>>,
     pub(crate) created_ms: u64,
+    /// Strict acceptance order in this context. Legacy rows use zero.
+    pub(crate) sequence: u64,
     /// The hop the message that started the task arrived at (ADR-0030 §9).
     pub(crate) hop: u32,
     /// When the task gives up: its own deadline, clamped to its caller's.
@@ -130,6 +134,8 @@ struct Stored {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parts: Option<Vec<Part>>,
     created_ms: u64,
+    #[serde(default)]
+    sequence: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     hop: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +168,7 @@ impl TryFrom<Stored> for Record {
             text: stored.text,
             parts: stored.parts,
             created_ms: stored.created_ms,
+            sequence: stored.sequence,
             hop: stored.hop,
             deadline_ms: stored.deadline_ms,
             finished_ms: stored.finished_ms,
@@ -188,6 +195,7 @@ impl From<Record> for Stored {
             text: record.text,
             parts: record.parts,
             created_ms: record.created_ms,
+            sequence: record.sequence,
             hop: record.hop,
             deadline_ms: record.deadline_ms,
             finished_ms: record.finished_ms,
@@ -241,6 +249,7 @@ impl Record {
             hop: 0,
             deadline_ms: None,
             created_ms,
+            sequence: 0,
             finished_ms: None,
             since: None,
             workflows: None,
@@ -311,7 +320,7 @@ pub(crate) fn task_id_of(handle: &TaskHandle) -> &str {
 /// Every record this server has written, in memory, over one directory.
 pub(crate) struct Index {
     dir: PathBuf,
-    records: Mutex<HashMap<String, Record>>,
+    entries: Mutex<Entries>,
 }
 
 impl Index {
@@ -321,7 +330,7 @@ impl Index {
     pub(crate) fn open(dir: &Path) -> io::Result<Self> {
         let dir = dir.join("tasks");
         fs::create_dir_all(&dir)?;
-        let mut records = HashMap::new();
+        let mut entries = Entries::default();
         for entry in fs::read_dir(&dir)? {
             let path = entry?.path();
             if path.extension().is_none_or(|extension| extension != "json") {
@@ -334,18 +343,16 @@ impl Index {
                     format!("{}: {error}", path.display()),
                 )
             })?;
-            records.insert(record.id.clone(), record);
+            entries.add(record);
         }
         Ok(Self {
             dir,
-            records: Mutex::new(records),
+            entries: Mutex::new(entries),
         })
     }
 
-    fn records(&self) -> MutexGuard<'_, HashMap<String, Record>> {
-        // A panic while holding this lock leaves a map that was either
-        // written or not; there is no half-state to protect.
-        self.records
+    fn entries(&self) -> MutexGuard<'_, Entries> {
+        self.entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -353,7 +360,7 @@ impl Index {
     /// The record `id` names, whoever owns it — for this server's own
     /// bookkeeping. A caller's lookup goes through [`owned`](Self::owned).
     pub(crate) fn get(&self, id: &str) -> Option<Record> {
-        self.records().get(id).cloned()
+        self.entries().tasks.get(id).cloned()
     }
 
     /// The record `id` names, when `caller` owns it. Another principal's task
@@ -364,43 +371,23 @@ impl Index {
     }
 
     pub(crate) fn all(&self) -> Vec<Record> {
-        self.records().values().cloned().collect()
-    }
-
-    /// `caller`'s tasks this server has not yet seen settle.
-    pub(crate) fn unsettled_owned(&self, caller: &Principal) -> Vec<Record> {
-        self.records()
-            .values()
-            .filter(|record| record.finished_ms.is_none() && caller.owns(&record.principal))
-            .cloned()
-            .collect()
+        self.entries().tasks.values().cloned().collect()
     }
 
     /// Every record `caller` owns.
     pub(crate) fn all_owned(&self, caller: &Principal) -> Vec<Record> {
-        self.records()
+        self.entries()
+            .tasks
             .values()
             .filter(|record| caller.owns(&record.principal))
             .cloned()
             .collect()
     }
 
-    /// The most recently accepted task `caller` owns in `context_id` — the
-    /// one a follow-up continues from.
-    pub(crate) fn latest_in(&self, caller: &Principal, context_id: &str) -> Option<Record> {
-        self.records()
-            .values()
-            .filter(|record| record.context_id == context_id && caller.owns(&record.principal))
-            .max_by_key(|record| record.created_ms)
-            .cloned()
-    }
-
-    /// Writes `record` durably, then makes it visible. The file is written
-    /// first so that a record a caller has been told about is never one a
-    /// restart forgets.
-    pub(crate) fn insert(&self, record: Record) -> io::Result<()> {
+    #[cfg(test)]
+    fn insert(&self, record: Record) -> io::Result<()> {
         self.persist(&record)?;
-        self.records().insert(record.id.clone(), record);
+        self.entries().add(record);
         Ok(())
     }
 
@@ -459,7 +446,7 @@ impl Index {
         id: &str,
         change: impl FnOnce(&mut Record) -> bool,
     ) -> io::Result<Option<Record>> {
-        let mut records = self.records();
+        let records = &mut self.entries().tasks;
         let Some(record) = records.get(id) else {
             return Ok(None);
         };
@@ -535,20 +522,63 @@ mod tests {
         assert_eq!(index.get(&id).unwrap().status_ms(), 5);
     }
 
-    #[test]
-    fn the_latest_task_in_a_context_is_the_last_accepted() {
+    #[tokio::test]
+    async fn the_latest_task_in_a_context_is_the_last_accepted() {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path()).unwrap();
         index.insert(record(&"1".repeat(32), "ctx", 1)).unwrap();
         index.insert(record(&"2".repeat(32), "ctx", 3)).unwrap();
         index.insert(record(&"3".repeat(32), "other", 9)).unwrap();
         let caller = Principal::anonymous();
-        assert_eq!(index.latest_in(&caller, "ctx").unwrap().id, "2".repeat(32));
-        assert!(index.latest_in(&caller, "missing").is_none());
+        assert_eq!(
+            index.predecessor(&caller, "ctx").await.unwrap().key,
+            Key::Tasks(handle(&"2".repeat(32)))
+        );
+        assert!(index.predecessor(&caller, "missing").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn acceptance_beats_equal_or_reversed_clocks_and_survives_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path()).unwrap();
+        let caller = Principal::anonymous();
+        // The old writer gave the two initial rows only a clock. Resolve
+        // ties deterministically, then let actual acceptance order take over.
+        for id in ["d", "e"] {
+            index.insert(record(&id.repeat(32), "ctx", 50)).unwrap();
+        }
+        assert_eq!(
+            index.predecessor(&caller, "ctx").await.unwrap().key,
+            Key::Tasks(handle(&"e".repeat(32)))
+        );
+        for (seq, id) in [(1, "c"), (2, "b"), (3, "a")] {
+            let mut next = record(&id.repeat(32), "ctx", 2);
+            next.sequence = seq;
+            index.reserve(&caller).publish(&next).unwrap();
+        }
+        drop(index);
+        let index = Index::open(dir.path()).unwrap();
+        let head = index.predecessor(&caller, "ctx").await.unwrap();
+        assert_eq!(head.sequence, 3);
+        assert_eq!(head.key, Key::Tasks(handle(&"a".repeat(32))));
     }
 
     #[test]
-    fn another_principals_record_is_not_found() {
+    fn a_failed_index_write_releases_the_reservation_without_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path()).unwrap();
+        let caller = Principal::anonymous();
+        let entry = record(&"b".repeat(32), "ctx", 2);
+        fs::create_dir(index.dir.join(format!("{}.json", entry.id))).unwrap();
+        assert!(index.reserve(&caller).publish(&entry).is_err());
+        let next = index.reserve(&caller);
+        assert_eq!(next.earlier, 0);
+        assert!(next.unsettled.is_empty());
+        assert!(index.get(&entry.id).is_none());
+    }
+
+    #[tokio::test]
+    async fn another_principals_record_is_not_found() {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path()).unwrap();
         let id = "d".repeat(32);
@@ -560,7 +590,7 @@ mod tests {
         assert!(index.owned(&alice, &id).is_some());
         assert!(index.owned(&bob, &id).is_none());
         assert!(index.all_owned(&bob).is_empty());
-        assert!(index.latest_in(&bob, "ctx").is_none());
+        assert!(index.predecessor(&bob, "ctx").await.is_none());
     }
 
     #[test]

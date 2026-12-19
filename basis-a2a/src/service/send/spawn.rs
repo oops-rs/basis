@@ -8,8 +8,8 @@ use basis_tasks::{Continuation, Hint, MAX_TASKS, RunSpec};
 
 use super::Started;
 use crate::{
-    index::{Key, Record, task_id_of},
-    project::{handle_of, internal},
+    index::{Key, task_id_of},
+    project::internal,
     service::{TasksBackend, hops::Inbound, hops::effective_deadline, still_working},
 };
 
@@ -24,14 +24,15 @@ pub(super) type Roster = (BTreeSet<String>, BTreeSet<String>);
 pub(super) async fn spawn(
     backend: &TasksBackend,
     prompt: &str,
-    latest: Option<&Record>,
+    latest: Option<&Key>,
     inbound: Inbound,
     accepted_ms: u64,
     task_deadline: Duration,
     roster: Option<Roster>,
 ) -> Result<Started, A2AError> {
     let continuation = match latest {
-        Some(latest) => Continuation::Named(handle_of(latest)?.clone()),
+        Some(Key::Tasks(handle)) => Continuation::Named(handle.clone()),
+        Some(Key::Hosted(_)) => return Err(internal("expected a workspace context")),
         None => Continuation::New,
     };
     // Clamped here, at spawn, because `basis-tasks` counts a task's deadline
