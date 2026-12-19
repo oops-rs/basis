@@ -178,15 +178,14 @@ async fn an_answer_racing_the_deadline_is_taken_or_refused_never_lost() {
     let mut refused = 0;
     for _ in 0..200 {
         let questions = Arc::new(Questions::new());
-        let asking = {
-            let questions = Arc::clone(&questions);
-            tokio::spawn(async move {
-                questions
-                    .ask(&request("write"), Duration::from_millis(5))
-                    .await
-            })
-        };
-        let asked = open_question(&questions).await;
+        // Drive the question to its first wait here. A separately scheduled
+        // observer can miss the entire 5 ms Some -> None transition on watch
+        // and wait for a second question this iteration will never ask.
+        let request = request("write");
+        let asking = questions.ask(&request, Duration::from_millis(5));
+        tokio::pin!(asking);
+        assert!(futures::poll!(&mut asking).is_pending());
+        let asked = questions.asked().expect("the question is open");
         let answering = {
             let questions = Arc::clone(&questions);
             tokio::task::spawn_blocking(move || {
@@ -195,7 +194,7 @@ async fn an_answer_racing_the_deadline_is_taken_or_refused_never_lost() {
                 questions.answer(&asked.call_id, true)
             })
         };
-        let answer = asking.await.unwrap();
+        let answer = asking.await;
         match answering.await.unwrap() {
             Ok(()) => {
                 taken += 1;
