@@ -197,8 +197,9 @@ object and are released when their last owner drops. The A2A watch stays
 scoped to the workspace. `with_workspace` provides optional access to the
 full open (ADR-0054).
 
-A durable driver checkpoints observed usage and tool starts synchronously
-under its attach lock. On reattach the new run starts with the remaining task
+The synchronous tap accumulates usage and tool starts in memory. The durable
+driver checkpoints the latest total under its attach lock and flushes it on
+turn exit. On reattach the new run starts with the remaining task
 allowance. The capped presentation journal never participates in accounting.
 
 A prepared run accumulates reported spend across its turns. `RunSpec` limits

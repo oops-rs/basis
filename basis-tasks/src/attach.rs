@@ -665,7 +665,7 @@ async fn run_model(
             log: Arc::clone(&events),
             ctx: ctx.clone(),
         };
-        let meter = meter::Meter::start(&run, paths, meta, cancellation.clone());
+        let meter = meter::Meter::start(&run, meta.spend());
         let execution = async {
             if continuing {
                 run.continue_interrupted_with_options(sink, approver, turn)
@@ -703,18 +703,24 @@ async fn run_model(
             cancellation.cancel();
             std::future::pending::<()>().await
         };
-        let report = tokio::select! {
-            biased;
-            () = ctx.stopping() => {
-                cancellation.cancel();
-                None
+        let driving = async {
+            tokio::select! {
+                biased;
+                () = ctx.stopping() => {
+                    cancellation.cancel();
+                    None
+                }
+                report = bounded => Some(report),
+                () = cancelled => unreachable!("the cancel watch never finishes"),
             }
-            report = bounded => Some(report),
-            () = cancelled => unreachable!("the cancel watch never finishes"),
         };
-        if let Err(error) = meter.finish() {
-            return record_failure(paths, meta, error, None);
-        }
+        let report = match meter.drive(paths, meta, driving).await {
+            Ok(report) => report,
+            Err(error) => {
+                cancellation.cancel();
+                return record_failure(paths, meta, error, None);
+            }
+        };
         let Some(report) = report else {
             return yielded(paths, meta);
         };
@@ -739,7 +745,7 @@ async fn run_model(
                 return record_failure(paths, meta, error.to_string(), error.stopped_by());
             }
         };
-        // The tap already persisted each charge. Adding report.usage here
+        // The driver already checkpointed observed charges. Adding report.usage here
         // would count it twice, including on the resume path.
         let stopped_by = report.stopped_by;
         let recorded = match report.outcome {

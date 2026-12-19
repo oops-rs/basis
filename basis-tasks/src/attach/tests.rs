@@ -108,6 +108,53 @@ async fn restoring_the_position_distinguishes_a_rollback_from_a_committed_answer
 }
 
 #[tokio::test]
+async fn the_tap_can_coalesce_charges_but_only_the_driver_writes_metadata() {
+    let (dir, data) = data();
+    let task = handle(1);
+    let paths = record(&data, &task, None, true, None);
+    let mock = mentra::test::MockRuntime::builder()
+        .model("mock-model", "openai")
+        .tool_calls(vec![
+            mentra::test::MockToolCall::new("check_background", json!({})),
+            mentra::test::MockToolCall::new("check_background", json!({})),
+        ])
+        .text("done")
+        .build()
+        .unwrap();
+    let session = mock
+        .runtime()
+        .create_session("meter", mock.model())
+        .unwrap();
+    let mut run = basis::run::prepare_with_session(
+        session,
+        dir.path(),
+        "count",
+        &basis::ContextConfig::none(),
+        "openai",
+        "mock-model",
+    )
+    .unwrap();
+    let mut meta = load_meta(&paths).unwrap();
+    meta.tool_calls = 5;
+    save_meta(&paths, &meta).unwrap();
+    let meter = meter::Meter::start(&run, meta.spend());
+    // Hold back the writer for the entire turn. Both charges must reach it
+    // even though the observer can only see the final snapshot.
+    let report = run
+        .execute_with_approver(basis::NullSink, AllowAll)
+        .await
+        .unwrap();
+    assert_eq!(report.tool_calls, 2);
+    assert_eq!(load_meta(&paths).unwrap().tool_calls, 5);
+    meter
+        .drive(&paths, &mut meta, std::future::ready(()))
+        .await
+        .unwrap();
+    assert_eq!(load_meta(&paths).unwrap().tool_calls, 7);
+    assert_eq!(meta.tool_calls, 7);
+}
+
+#[tokio::test]
 async fn a_receipt_saved_before_inbox_publication_settles_without_a_provider() {
     let (_dir, data) = data();
     let task = handle(1);
