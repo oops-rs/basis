@@ -151,6 +151,27 @@ pub enum OutputDecision {
     Reject(String),
 }
 
+/// How a typed request ended, independent of event delivery. Available on
+/// both typed APIs, including reports returned inside [`OutputFailure`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OutputStatus {
+    /// The committed answer decoded as the requested type.
+    Accepted,
+    /// The terminal tool produced a value that did not decode as requested.
+    Mismatch,
+    /// The model finished with new prose without attempting the terminal
+    /// tool. The text comes from the committed conversation, never deltas.
+    Prose(String),
+    /// The validator rejected a candidate and no correction succeeded.
+    Rejected,
+    /// The turn completed without a usable answer (including a blocked
+    /// terminal call or a stop after tool work). Check the report's bound.
+    Missing,
+    /// The runtime failed. Inspect the original typed error before retrying.
+    Failed,
+}
+
 /// What a validated typed attempt produced.
 #[derive(Debug)]
 pub enum OutputAttempt<T> {
@@ -158,7 +179,8 @@ pub enum OutputAttempt<T> {
     Accepted(T),
     /// The validator accepted JSON that did not decode as `T`.
     Mismatch(serde_json::Error),
-    /// The run ended without an accepted terminal value.
+    /// The run ended without an accepted terminal value. See
+    /// [`RunReport::output_status`](super::RunReport::output_status) for the reason.
     Missing,
 }
 

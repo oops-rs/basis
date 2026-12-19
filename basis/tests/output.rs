@@ -28,8 +28,8 @@ use std::{
 
 use async_trait::async_trait;
 use basis::{
-    AllowAll, Bound, CollectingSink, Event, OutputAttempt, OutputDecision, OutputSpec, PromptPart,
-    RunError, RunOutcome, TurnOptions, run::prepare_with_session,
+    AllowAll, Bound, CollectingSink, Event, OutputAttempt, OutputDecision, OutputSpec,
+    OutputStatus, PromptPart, RunError, RunOutcome, TurnOptions, run::prepare_with_session,
 };
 use mentra::{
     BuiltinProvider, ContentBlock, ModelInfo, Role, Runtime, RuntimePolicy, Session, TokenUsage,
@@ -420,6 +420,7 @@ async fn a_validated_multipart_output_rejects_then_accepts_a_transformed_value()
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
     assert_eq!(attempted.report.usage.model_responses, 2);
     assert!(attempted.report.succeeded());
+    assert_eq!(attempted.report.output_status, Some(OutputStatus::Accepted));
     assert!(
         handle
             .offers()
@@ -450,6 +451,7 @@ async fn a_validated_output_mismatch_keeps_its_report_and_sink() {
         .expect("a mismatch still returns its report");
 
     assert!(matches!(attempted.output, OutputAttempt::Mismatch(_)));
+    assert_eq!(attempted.report.output_status, Some(OutputStatus::Mismatch));
     assert!(matches!(attempted.report.outcome, RunOutcome::Error { .. }));
     assert_eq!(attempted.report.usage.total_tokens(), 15);
     assert!(matches!(
@@ -486,6 +488,7 @@ async fn a_bounded_validated_output_keeps_missing_usage_and_bound_in_its_report(
 
     assert!(matches!(attempted.output, OutputAttempt::Missing));
     assert_eq!(attempted.report.stopped_by, Some(Bound::TokenBudget));
+    assert_eq!(attempted.report.output_status, Some(OutputStatus::Missing));
     assert_eq!(attempted.report.usage.total_tokens(), 100);
     assert!(attempted.report.failure.is_some());
 }
@@ -694,10 +697,10 @@ async fn a_run_that_never_calls_the_terminal_tool_produces_no_value() {
         .await
         .expect_err("prose is not an answer to a typed ask");
 
-    // mentra reports "never called the terminal tool" and "the provider stream
-    // was malformed" as the same `MalformedProviderEvent`, and basis will not
-    // read error prose to separate them — so both land here. Narrowing this
-    // needs an upstream variant, not a string match (ADR-0005).
+    assert_eq!(
+        error.report.unwrap().output_status,
+        Some(OutputStatus::Prose("I would rather explain".to_string()))
+    );
     assert!(
         matches!(error.error, RunError::Runtime(_)),
         "expected a runtime failure, got {:?}",
@@ -985,6 +988,14 @@ async fn a_working_turn_that_settles_for_prose_produces_no_value() {
         "expected a runtime failure, got {:?}",
         error.error
     );
+    let report = error.report.unwrap();
+    assert_eq!(
+        report.output_status,
+        Some(OutputStatus::Prose(
+            "I read it, and it looks fine to me".to_string()
+        ))
+    );
+    assert_eq!(report.tool_calls, 1);
     // And it is this mode's failure, not the old one: the turn had the whole
     // toolset in front of it for both rounds and still ended on talk.
     let offers = handle.offers();
@@ -995,6 +1006,66 @@ async fn a_working_turn_that_settles_for_prose_produces_no_value() {
             .all(|offer| offer.ordinary().iter().any(|name| *name == "files")),
         "a working turn ran: {offers:?}"
     );
+}
+
+#[tokio::test]
+async fn a_rejected_candidate_followed_by_prose_is_not_a_prose_fallback() {
+    let dir = workspace();
+    let provider = ScriptedModel::new(vec![
+        Say::Answer(json!({ "verdict": "draft", "findings": [] })),
+        Say::Prose,
+    ]);
+    let model = provider.model.clone();
+    let (_runtime, mut run) = prepared_with(&dir, provider, model);
+    let result = run
+        .output_parts_validated_with_options::<Review, _, _, _>(
+            vec![PromptPart::text("review")],
+            review_spec().with_tools().reserve(),
+            |_| OutputDecision::Reject("not final".into()),
+            basis::NullSink,
+            AllowAll,
+            TurnOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(result.output, OutputAttempt::Missing));
+    assert_eq!(result.report.output_status, Some(OutputStatus::Rejected));
+    assert!(result.report.failure.is_some());
+}
+
+#[tokio::test]
+async fn missing_output_is_turn_local_even_without_a_working_sink() {
+    let dir = workspace();
+    let (_runtime, mut run) = prepared(&dir, ForcedToolProvider::ignoring_the_forced_tool());
+    let sink = basis::FnSink::new(|event| match event {
+        Event::RunStarted { .. } => Ok(()),
+        _ => Err(std::io::ErrorKind::BrokenPipe.into()),
+    });
+    let failed = run
+        .output::<Review, _, _>("prose", review_spec(), sink, AllowAll)
+        .await
+        .err()
+        .expect("no terminal answer");
+    let report = failed.report.unwrap();
+    assert!(report.delivery.failure.is_some());
+    assert!(matches!(report.output_status, Some(OutputStatus::Prose(_))));
+    let failed = run
+        .output_with_options::<Review, _, _>(
+            "fail before sending",
+            review_spec(),
+            basis::NullSink,
+            AllowAll,
+            TurnOptions::default().with_model_budget(0),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        failed.error,
+        RunError::Runtime(basis::RunFailure::ModelBudgetExceeded(0))
+    ));
+    let report = failed.report.unwrap();
+    assert_eq!(report.output_status, Some(OutputStatus::Failed));
+    assert!(report.final_message.is_none());
 }
 
 #[tokio::test]

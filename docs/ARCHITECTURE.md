@@ -182,6 +182,13 @@ protocol- and transport-free.
 
 ### Turn completion and observation
 
+Both typed entry points use one reserved terminal tool and one validation
+path. A lossless per-turn observer counts usage and tool starts and records
+terminal attempts. `RunReport::output_status` distinguishes a decoded answer,
+mismatch, final prose, rejected candidate, missing answer and runtime failure.
+Only fresh committed prose without a terminal attempt is offered as prose.
+A host chooses what to do with it.
+
 [ADR-0054](adr/0054-turn-results-and-execution-limits.md) separates execution
 from event delivery. If the sink refuses the header the turn never starts.
 After admission, `RunReport::delivery` records broadcast loss and the first

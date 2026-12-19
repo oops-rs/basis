@@ -14,7 +14,7 @@ use serde_json::Value;
 use super::{
     Approver, Ended, EventSink, OutputAttempt, OutputAttemptReport, OutputDecision, OutputFailure,
     OutputReport, OutputReservation, OutputSpec, PreparedRun, PromptPart, RunError, TurnOptions,
-    bounded, drawable, prompt,
+    prompt,
 };
 
 impl PreparedRun {
@@ -40,28 +40,29 @@ impl PreparedRun {
         A: Approver,
         V: Fn(&Value) -> OutputDecision + Send + Sync + 'static,
     {
-        let options = bounded(options, &self.bounds);
-        drawable(&options)?;
-        let turn = self.begin(&parts, sink, approver)?;
-        let (usage, usage_tap) = self.observe_usage();
-        let run_options = self.run_options(options);
-        let observed = run_options.clone();
-
+        let turn = self.begin(
+            Some(&parts),
+            sink,
+            approver,
+            options,
+            Some(reservation.tool_name()),
+        )?;
+        let rejected = turn.observation.rejection_recorder();
         let result = self
             .session
             .append_turn_to_reserved_output::<Value, _>(
                 prompt::into_blocks(parts),
-                run_options,
+                turn.options.clone(),
                 reservation.into_inner(),
                 move |candidate| match validator(candidate) {
                     OutputDecision::Accept(value) => mentra::TerminalOutputDecision::Accept(value),
                     OutputDecision::Reject(reason) => {
+                        rejected();
                         mentra::TerminalOutputDecision::Reject(reason)
                     }
                 },
             )
             .await;
-        let usage = Self::finish_usage(usage, usage_tap);
 
         let (output, failure) = match result {
             Ok(output) => match serde_json::from_value::<T>(output.value) {
@@ -76,7 +77,7 @@ impl PreparedRun {
             (OutputAttempt::Missing, Some(error)) => Ended::Failed(error),
             (OutputAttempt::Missing, None) => unreachable!("a missing value carries its failure"),
         };
-        let mut report = self.finish(turn, ended, &observed, usage).await?;
+        let mut report = self.finish(turn, ended).await?;
         report.failure = failure;
 
         Ok(OutputAttemptReport { output, report })
@@ -130,22 +131,12 @@ impl PreparedRun {
     ///   accept. mentra commits the exchange before basis reads it, so the
     ///   transcript keeps the attempt and a follow-up turn can say what was
     ///   wrong with it.
-    /// - [`RunError::Runtime`] — the turn failed, *or* it finished without ever
-    ///   calling the terminal tool. mentra reports both as
-    ///   `MalformedProviderEvent` and basis will not read error prose to tell
-    ///   them apart. A working turn ([`OutputSpec::with_tools`]) reaches the
-    ///   second of those the most ways, since nothing forces its ending: it can
-    ///   answer in prose, or be refused another round by a bound while it is
-    ///   still gathering. Which bound that was is on the report, as
-    ///   [`RunReport::stopped_by`](crate::RunReport::stopped_by) —
-    ///   [`Bound::TokenBudget`](crate::Bound::TokenBudget) for an allowance
-    ///   spent mid-gather — and on the stream, as
-    ///   [`Event::RunFinished`](crate::Event::RunFinished)'s `stopped_by`. The
-    ///   two say the same thing, which is why the report is worth returning:
-    ///   a caller should not have to re-read its own event log to learn that a
-    ///   budget, and not a broken provider, is what it just paid for.
+    /// - [`RunError::Runtime`] — the turn failed or ended without an accepted
+    ///   answer. Inspect [`RunReport::output_status`](crate::RunReport::output_status)
+    ///   for committed prose, a rejected candidate or a runtime failure, and
+    ///   [`RunReport::stopped_by`](crate::RunReport::stopped_by) for a limit.
     ///
-    /// The stream is complete and closed in every one of those cases, and the
+    /// If delivery succeeds the stream closes in each case. The
     /// sink comes back inside the report either way — so a `CollectingSink` on
     /// a turn that produced nothing is still readable.
     ///
@@ -222,17 +213,8 @@ impl PreparedRun {
         self.typed_turn(prompt.into(), spec, sink, approver, options)
             .await
     }
-    /// One typed turn. Identical to [`turn`](Self::turn) but for the one call
-    /// in the middle — which is the whole reason both are written this way,
-    /// since a second copy of the header-and-forwarding dance is a second thing
-    /// to keep in step with the stream contract.
-    ///
-    /// mentra is asked for a [`Value`] rather than for `T` directly, and basis
-    /// deserializes. That costs nothing (the payload is already JSON) and buys
-    /// the error distinction: a value that does not fit `T` is basis's own
-    /// finding, reported as [`RunError::OutputMismatch`], instead of arriving
-    /// as one more `MalformedProviderEvent` indistinguishable from a provider
-    /// that misbehaved.
+    /// The value-or-error API projects the same reserved, observed turn.
+    /// Only the destination of the non-cloneable runtime error differs.
     #[allow(clippy::result_large_err)]
     async fn typed_turn<T: DeserializeOwned, S: EventSink, A: Approver>(
         &mut self,
@@ -242,55 +224,29 @@ impl PreparedRun {
         approver: A,
         options: TurnOptions,
     ) -> Result<OutputReport<T, S>, OutputFailure<S>> {
-        let options = bounded(options, &self.bounds);
-        drawable(&options)?;
-        let parts = vec![PromptPart::Text(prompt)];
-        let turn = self.begin(&parts, sink, approver)?;
-        let (usage, usage_tap) = self.observe_usage();
-
-        // The same clone the untyped turn keeps, for the same reason: a typed
-        // turn is boundable like any other and owes the same account of why it
-        // ended.
-        let run_options = self.run_options(options);
-        let observed = run_options.clone();
-
-        let result = self
-            .session
-            .append_turn_to_output::<Value>(
-                prompt::into_blocks(parts),
-                run_options,
-                spec.into_terminal_spec(),
+        let OutputAttemptReport { output, mut report } = self
+            .output_parts_validated_with_options(
+                vec![PromptPart::Text(prompt)],
+                spec.reserve(),
+                |value| OutputDecision::Accept(value.clone()),
+                sink,
+                approver,
+                options,
             )
-            .await;
-        let usage = Self::finish_usage(usage, usage_tap);
-
-        let typed = match result {
-            Ok(output) => Ok(serde_json::from_value::<T>(output.value)),
-            Err(error) => Err(error),
+            .await?;
+        let error = match output {
+            OutputAttempt::Accepted(value) => return Ok(OutputReport { value, report }),
+            OutputAttempt::Mismatch(error) => RunError::OutputMismatch(error),
+            OutputAttempt::Missing => RunError::Runtime(
+                report
+                    .failure
+                    .take()
+                    .expect("a missing value carries its failure"),
+            ),
         };
-        let ended = match &typed {
-            Ok(Ok(_)) => Ended::Answered(None),
-            Ok(Err(mismatch)) => Ended::Mismatched(mismatch),
-            Err(error) => Ended::Failed(error),
-        };
-
-        let report = self.finish(turn, ended, &observed, usage).await?;
-
-        // The report is built either way and handed back either way. What the
-        // turn spent, which bound ended it, and the sink it wrote are facts
-        // about the run, not about whether a value came out of it — dropping
-        // them on the failing branch made the failing branch the one a caller
-        // could say least about (ADR-0003).
-        match typed {
-            Ok(Ok(value)) => Ok(OutputReport { value, report }),
-            Ok(Err(mismatch)) => Err(OutputFailure {
-                error: RunError::OutputMismatch(mismatch),
-                report: Some(report),
-            }),
-            Err(error) => Err(OutputFailure {
-                error: RunError::Runtime(error),
-                report: Some(report),
-            }),
-        }
+        Err(OutputFailure {
+            error,
+            report: Some(report),
+        })
     }
 }

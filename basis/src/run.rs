@@ -42,7 +42,7 @@ use crate::{
 pub use bounds::Bounds;
 pub use output::{
     OutputAttempt, OutputAttemptReport, OutputDecision, OutputFailure, OutputReport,
-    OutputReservation, OutputSpec,
+    OutputReservation, OutputSpec, OutputStatus,
 };
 pub use prepared::BindingSource;
 pub use prepared::{
@@ -272,6 +272,10 @@ pub struct RunReport<S> {
     /// [`OutputReport::value`] rather than prose.
     pub final_message: Option<String>,
     pub outcome: RunOutcome,
+    /// Present on typed requests only. A prose fallback is a host decision.
+    pub output_status: Option<OutputStatus>,
+    /// Tool executions started on this turn, including nested dispatch.
+    pub tool_calls: usize,
     /// Original typed runtime failure, before [`RunOutcome`] display/wire
     /// projection. `None` on success and on Basis-owned output-shape mismatch.
     ///

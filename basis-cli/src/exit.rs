@@ -56,6 +56,8 @@ mod tests {
             provider: "openai".to_string(),
             final_message: None,
             outcome,
+            output_status: None,
+            tool_calls: 0,
             failure: None,
             stopped_by,
             usage: basis::RunUsage::default(),

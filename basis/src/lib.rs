@@ -157,11 +157,11 @@ pub use run::{
     AgentEvent, AgentEventTapGuard, Bound, Bounds, CancellationToken, CollectingSink, Compacted,
     ContentBlock, Effort, EventDelivery, EventFanIn, EventSink, EventWriteFailure, FnSink,
     MergedEvents, ModelInfo, NullSink, OutputAttempt, OutputAttemptReport, OutputDecision,
-    OutputFailure, OutputReport, OutputReservation, OutputSpec, PreparedRun, PromptPart,
-    ReasoningChange, ReasoningOptions, ReasoningSummary, RoundAdjustment, RoundBoundary,
-    RoundContext, RoundDecision, RoundStrategy, RoundToolResult, RunContext, RunFailure,
-    RunFailureCategory, RunLocals, RunReport, RunUsage, TaggedEvent, TaggedSink, TurnOptions, run,
-    run_with_approver,
+    OutputFailure, OutputReport, OutputReservation, OutputSpec, OutputStatus, PreparedRun,
+    PromptPart, ReasoningChange, ReasoningOptions, ReasoningSummary, RoundAdjustment,
+    RoundBoundary, RoundContext, RoundDecision, RoundStrategy, RoundToolResult, RunContext,
+    RunFailure, RunFailureCategory, RunLocals, RunReport, RunUsage, TaggedEvent, TaggedSink,
+    TurnOptions, run, run_with_approver,
 };
 pub use runtime::{Runtime, RuntimeBuilder, ToolResultPolicy};
 pub use shell::ShellAccess;

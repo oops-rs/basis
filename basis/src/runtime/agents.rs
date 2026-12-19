@@ -303,7 +303,7 @@ impl AgentRegistry {
         // panic, where a second panic aborts the process. A poisoned map is
         // still a map, and refusing to release a row would leave the ledger
         // claiming an agent nothing is running. Same posture as
-        // `PreparedRun::observe_usage`.
+        // the turn’s lossless observation.
         let removed = {
             let mut agents = self
                 .agents

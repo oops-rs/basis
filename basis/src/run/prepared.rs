@@ -7,7 +7,7 @@
 //! whole pipeline against a scripted runtime, so the event contract is checked
 //! without a network call.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use mentra::{Session, runtime::RunOptions};
 use tokio::sync::oneshot;
@@ -257,21 +257,6 @@ impl PreparedRun {
     pub(crate) fn with_agent_row(mut self, row: crate::runtime::agents::AgentRow) -> Self {
         self.agent_row = Some(row);
         self
-    }
-
-    fn observe_usage(&self) -> (Arc<Mutex<RunUsage>>, AgentEventTapGuard) {
-        let usage = Arc::new(Mutex::new(RunUsage::default()));
-        let observed = Arc::clone(&usage);
-        let tap = self.register_agent_event_tap(move |event| {
-            let mut tally = observed.lock().unwrap_or_else(PoisonError::into_inner);
-            *tally = tally.recording_agent(event);
-        });
-        (usage, tap)
-    }
-
-    fn finish_usage(usage: Arc<Mutex<RunUsage>>, tap: AgentEventTapGuard) -> RunUsage {
-        drop(tap);
-        *usage.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Records the system prompt this run's mint opened with.
@@ -539,20 +524,12 @@ impl PreparedRun {
         options: TurnOptions,
     ) -> Result<RunReport<S>, RunError> {
         let input = input.into();
-        let options = bounded(options, &self.bounds);
-        drawable(&options)?;
-        let turn = match &input {
-            TurnInput::Prompt(parts) => self.begin(parts, sink, approver)?,
-            TurnInput::Continue => self.open_turn(sink, approver)?,
+        let parts = match &input {
+            TurnInput::Prompt(parts) => Some(parts.as_slice()),
+            TurnInput::Continue => None,
         };
-        let (usage, usage_tap) = self.observe_usage();
-
-        // Kept rather than passed straight in: mentra takes the options by
-        // value, and the clone is how the run's own account of why it ended
-        // gets back here. See [`ended_on`].
-        let run_options = self.run_options(options);
-        let observed = run_options.clone();
-
+        let turn = self.begin(parts, sink, approver, options, None)?;
+        let run_options = turn.options.clone();
         let result = match input {
             TurnInput::Prompt(parts) => {
                 self.session
@@ -561,47 +538,31 @@ impl PreparedRun {
             }
             TurnInput::Continue => self.session.continue_interrupted(run_options).await,
         };
-        let usage = Self::finish_usage(usage, usage_tap);
 
         let ended = match &result {
             Ok(message) => Ended::Answered(Some(message.text())),
             Err(error) => Ended::Failed(error),
         };
-        let mut report = self.finish(turn, ended, &observed, usage).await?;
+        let mut report = self.finish(turn, ended).await?;
         report.failure = result.err();
 
         Ok(report)
     }
 
-    /// Opens a turn: checks the prompt, emits the header, starts forwarding.
-    ///
-    /// Split from [`finish`](Self::finish) so that everything between them is
-    /// exactly one call to mentra. Every entry point above shares this pair, so
-    /// no turn can announce itself differently from the others — the same split
-    /// mentra makes internally, and for the same reason.
+    /// All execution paths enter here. Only a continuation has no new input.
     fn begin<S: EventSink, A: Approver>(
         &self,
-        parts: &[PromptPart],
+        parts: Option<&[PromptPart]>,
         sink: S,
         approver: A,
+        options: TurnOptions,
+        terminal: Option<&str>,
     ) -> Result<Turn<S>, RunError> {
-        // Emptiness is asked of the whole prompt rather than of its text: a
-        // client that attached a screenshot and typed no caption sent
-        // something, and refusing that would be refusing the attachment.
-        if prompt::says_nothing(parts) {
+        let options = bounded(options, &self.bounds);
+        drawable(&options)?;
+        if parts.is_some_and(prompt::says_nothing) {
             return Err(RunError::EmptyPrompt);
         }
-        self.open_turn(sink, approver)
-    }
-
-    /// [`begin`](Self::begin) past the prompt check: emits the header and
-    /// starts forwarding. A continuation opens here directly — it sends no
-    /// prompt, so there is none to check.
-    fn open_turn<S: EventSink, A: Approver>(
-        &self,
-        sink: S,
-        approver: A,
-    ) -> Result<Turn<S>, RunError> {
         let permissions = self.session.permission_handle();
         let session_id = self.session.id().to_string();
         let receiver = self.session.subscribe();
@@ -615,32 +576,30 @@ impl PreparedRun {
         });
 
         Ok(Turn {
+            options: self.run_options(options),
+            observation: observer::Observation::start(self, terminal),
             session_id,
             done,
             forwarder,
         })
     }
 
-    /// Closes a turn opened by [`begin`](Self::begin): stops forwarding, states
-    /// the outcome on the stream, and reports.
-    ///
-    /// Classifying `ended` here rather than at each call site is what keeps one
-    /// answer to "did this run succeed" — a second site would be a second
-    /// opinion. `observed` is the caller's clone of the options the run was
-    /// given, and is what the same single answer to "and what ended it" is read
-    /// from.
+    /// Read the execution facts once, before joining the observer.
     async fn finish<S: EventSink>(
         &self,
         turn: Turn<S>,
         ended: Ended<'_>,
-        observed: &RunOptions,
-        usage: RunUsage,
     ) -> Result<RunReport<S>, RunError> {
         let Turn {
             session_id,
             done,
             forwarder,
+            options,
+            observation,
         } = turn;
+        let observed = &options;
+        let (usage, tool_calls, output_status) =
+            observation.finish(&self.session, &ended, observed);
 
         // The forwarder stops on this signal rather than on the channel
         // closing, so a sender clone held elsewhere in the runtime cannot
@@ -696,6 +655,8 @@ impl PreparedRun {
             failure: None,
             stopped_by,
             usage,
+            tool_calls,
+            output_status,
             delivery: forwarded.delivery,
             sink: forwarded.sink,
         })
@@ -717,6 +678,8 @@ impl From<Vec<PromptPart>> for TurnInput {
 
 /// A turn in flight: the forwarding task, and the signal that ends it.
 struct Turn<S> {
+    options: RunOptions,
+    observation: observer::Observation,
     session_id: String,
     done: oneshot::Sender<()>,
     forwarder: tokio::task::JoinHandle<forward::Forwarded<S>>,
