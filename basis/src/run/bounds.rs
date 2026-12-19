@@ -11,9 +11,9 @@ use std::time::Duration;
 /// Every bound is unset by default and stays unset for an unattended caller
 /// too: an attended run has a person watching, who can tell "thinking hard"
 /// from "stuck" in a way no timer can, and with no scheduler shipped there is
-/// no period for basis to guess a bound from (ADR-0014). Every bound here is a
-/// *graceful* end rather than a discarded run — whatever the model committed
-/// before the bound tripped is kept.
+/// no period for basis to guess a bound from (ADR-0014). The token limit
+/// stops at a round boundary. Deadline and tool exhaustion are runtime
+/// failures and can roll back the current turn.
 ///
 /// Limits only, deliberately: cancellation and the graceful stop signal are
 /// per-call things a caller holds a token for, and they stay on

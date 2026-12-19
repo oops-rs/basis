@@ -1,6 +1,6 @@
 [package]
 name = "basis"
-description = "The basis SDK: workspace discovery, run lifecycle, one event stream, and the two seams. No protocol, no transport, no TTY."
+description = "Embeddable agent SDK with workspace discovery, host tools, bounded runs and typed event streams."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

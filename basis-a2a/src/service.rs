@@ -24,13 +24,10 @@
 //! index says it accepted and that has not settled, so a restart costs a
 //! task its in-flight turn, never the task.
 //!
-//! A driver never outlives the service's shutdown. [`A2aService::shutdown`]
-//! flips the `Stop` every driver drives under: each abandons its turn where
-//! it stands, as a crash would, and records nothing — no terminal state, and
-//! no answer to a question it had open, which is resolved as interrupted.
-//! The next start drives the task again from what its conversation
-//! committed. Dropping the last handle on the service does the same, for a
-//! host that never said it was going.
+//! [`A2aService::shutdown`] tells drivers to stop, leaves unsettled work
+//! resumable, and waits for the drivers. Committed inputs and observed
+//! charges survive. Open questions are withdrawn, so replies to them cannot
+//! resume a later question. Dropping the last handle also signals shutdown.
 //!
 //! Every `basis-tasks` spawn is `detached`: a served task is an independent root, never a
 //! child of whatever task the serving process might itself be running as.

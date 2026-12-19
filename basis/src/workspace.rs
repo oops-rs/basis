@@ -486,11 +486,8 @@ impl Workspace {
     /// [`LoadedSkill::root`](crate::run::LoadedSkill::root) is how to tell the
     /// two apart: a root under [`root`](Self::root) is this repository's.
     ///
-    /// A snapshot, taken once at open like everything else here. A sibling that
-    /// opens afterwards adds skills this list does not name, and one that drops
-    /// takes its own away — since mentra 0.24 a workspace hands its roots back
-    /// when it goes, so a shared runtime no longer accumulates the skills of
-    /// every repository a host has ever opened on it.
+    /// This is an open-time snapshot. A sibling can register more roots.
+    /// Each root remains live until the last workspace or run holding it drops.
     pub fn skills(&self) -> &[LoadedSkill] {
         &self.skills
     }

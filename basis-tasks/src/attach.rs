@@ -683,13 +683,8 @@ async fn run_model(
                 None => Ok(execution.await),
             }
         };
-        // The host going away abandons the turn where it stands, exactly as
-        // a crash would: what it committed stays in the conversation for the
-        // next attach to continue (or roll back and re-drive), and nothing
-        // about it is recorded here. The stop is looked at first: a host
-        // whose runtime is being torn down must not poll the turn again, and
-        // a turn that finished in the same instant is read back off its
-        // conversation by the next attach all the same.
+        // Host shutdown leaves input identity and observed spend in place,
+        // with no terminal decision. A later attach reconciles the turn.
         // A cancel marker cuts the turn short too: a task asked to stop
         // should not finish an hour-long tool round first, and an A2A
         // caller's `CancelTask` expects the task it gets back to say

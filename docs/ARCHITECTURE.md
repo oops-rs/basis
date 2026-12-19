@@ -1,53 +1,22 @@
 # basis — Architecture
 
-> rev 18 · 2026-10-10 · **basis** — the minimal set everything else is built from
-> The *how*. For the *why* — problem, idea, bets — see [`PROPOSAL.md`](PROPOSAL.md);
-> locked decisions live in [`adr/`](adr/); deferred ideas in [`proposals/`](proposals/);
-> research grounding in [`p0-groundwork.md`](p0-groundwork.md).
-> **Note (2026-08-11):** ADR-0010…0015 redirect the design toward an SDK-first
-> shape. **Phases A, B, C and D of that transition have landed** — watch retired,
-> bounds moved onto runs, shell default flipped, no shipped container, the CLI
-> grammar of ADR-0015; the split into five dependency-weighted crates with
-> MCP behind a feature and approval as a trait; the SDK proper — a
-> `Workspace` opened once that mints runs, typed output, cancellation, a shared
-> budget, and tagged event fan-in; and the bindings — interception as one
-> contract with two bindings, and the workspace's history put where the caller
-> says. §2, §3 and §4 below describe the state after them. Phase D's last item,
-> declared subprocess tools, was held for seven revs and shipped in rev 12
-> against the first concrete use case; where this document still describes the
-> P0–P4 shape it says so. A later wave belonging to no phase closed the last
-> five upstream candidates — a typed turn can now keep its tools, a run names
-> the bound that ended it, and `basis`'s graph carries no websocket stack — and
-> the wave after it measured basis against pi capability by capability and
-> closed what that found: the split file-tool roster, compaction configured by
-> basis, the shared skill roots and `CLAUDE.md`, a system-prompt seam, a shell
-> that streams, and per-session model and effort over ACP. The wave after
-> *that* went to mentra with everything basis could not build alone and came
-> back the same day: a base URL speaks `chat/completions` and needs no key, a
-> hook runs after a tool as well as before, compaction knows the model's
-> window, a conversation can be compacted, renamed, listed by recency and
-> deleted, and a delegated run's spend is finally in its parent's tally. The
-> adapter-neutral approval policy, served-session source, runtime/workspace
-> pool, and turn discipline have since moved out of ACP into `basis-host`, with
-> ACP retaining only protocol translation (ADR-0025). Programmatic hosts can
-> now supply typed hooks and declared tools without file discovery. A2A became the
-> agent-to-agent protocol beside ACP (ADR-0028): a sixth crate, `basis-a2a`, serves any
-> workspace's agent to other agents over durable `basis-tasks`, and mentra's A2A client,
-> configured by `.basis/a2a.json`, makes each remote agent a `spawn` target — `@<agent>
-> <task>`, one delegation door for local and remote alike (ADR-0029). It is now spoken in
-> full — every method over JSON-RPC and HTTP+JSON, push, the extended card, non-text parts,
-> principals, asking the caller and hops (ADR-0030) — a workspace's remote agents are a live set
-> a host reloads or watches (ADR-0031), and a turn a crash interrupted is continued while a cancel
-> cuts a running one short (ADR-0032). The closed ledger and
-> phases are in [`archive/REDESIGN.md`](archive/REDESIGN.md).
-> Reference bar: [pi](https://github.com/earendil-works/pi) (earendil-works) — minimal core, complete harness.
-> General-purpose: no domain assumptions. Periodic bug-checking is one use case, never a design input.
+Basis is an embeddable Rust agent harness. Mentra runs the model loop,
+dispatches tools and persists the conversation. Basis gives hosts a shared
+way to define and observe work, and adds optional repository conventions.
+Hosts own the task, business policy and presentation.
 
-basis is a coding-agent harness in Rust, built on [Mentra](https://github.com/oops-rs/mentra), with
-the shape pi proved out: a small but **complete** core — sessions, compaction, multi-provider,
-context conventions, extension points — everything else arriving as data or plugins. No TUI.
-Embedding is the front door: ACP for editors and web UIs, a JSONL event stream for scripts, the
-crate itself as the SDK.
+| Scope | Owns |
+|---|---|
+| Process | A `Runtime` with provider, history store and host interceptors |
+| Workspace | Resolved context, model and shared registrations |
+| Prepared run | Session, live registrations and aggregate limits |
+| Turn | Input, optional narrower limits, output, usage and delivery status |
+| Durable task | Input checkpoint, inbox receipts, cumulative spend and terminal record |
+| Protocol | ACP session mapping or A2A admission, projection and transport |
+
+See the [proposal](PROPOSAL.md) for design goals, the [SDK guide](embedding.md)
+for use, the [decision records](adr/) for invariants, and the
+[redesign archive](archive/REDESIGN.md) for migration history.
 
 ## 1. The bar: what "full-functional" means
 
@@ -71,7 +40,7 @@ hot-reloadable extensions. Two pi decisions independently validate ours:
 | Compaction | mentra's compaction, configured by basis (`Compaction`) ✅ — every tool result the model was shown is kept, elision is opt-in by number, the trigger is a share of the model's window when the provider reports one — clearing the absolute token threshold leaves that share as the whole trigger rather than turning the feature off — and snapshots follow the store; `PreparedRun::compact` and ACP `/compact` run a pass on demand, bounded by the run's cancel and deadline (`compact_with_options`) | built |
 | Session branching / tree | mentra's transcript tree — retired unadopted, zero hosts used it (§ Parsimony) | mentra |
 | Lossless host observation | `PreparedRun::register_agent_event_tap` forwards complete Mentra `AgentEvent`s in occurrence order behind an opaque Basis guard; JSONL remains summary-only ✅ | mentra + built |
-| Strict private-runtime reuse | Repeatable registered-provider recipe, discovery-off/fresh-only/resolved-model/exact-roster workspace, explicit per-generation host-tool bind, consuming async rebuild ✅ | built |
+| Private runtime | A host can disable discovery, require a single mint, select the resolved model and supply its exact roster. [ADR-0026](adr/0026-the-rebuild-half-of-reuse-is-deferred.md) retired consuming rebuild. | built |
 | Builtin tools (files, shell, background exec, tasks) | Mentra builtins, with the roster basis's: `read`, `ls`, `grep`, `glob`, `write`, `edit` (mentra's split file tools, `RuntimeBuilder::with_file_tools`), `compact`, `load_skill`, and `spawn` for commands and delegation. `shell`, `background_run`, `check_background`, `task`, `task_*`, `team_*`, `idle` and — since D2 switched mentra's memory engine off — `memory_pin`/`memory_forget`/`memory_search` are registered but not offered ✅ | mentra + built |
 | Context files (AGENTS.md) | Loader: workspace + global, parent-dir walk; `CLAUDE.md` per directory where there is no `AGENTS.md` | build |
 | Skills (on-demand) | SKILL.md discovery, description-first loading, four roots — `.basis/skills` and `.agents/skills` in the workspace, `skills/` in the global config dir and `~/.agents/skills`; each root registered at open and released with the last workspace or run using it ✅ | build |
@@ -117,12 +86,11 @@ systemd, CI, a tokio task), and the two pieces that are easy to get wrong — th
 fingerprint and per-run bounds — are a subcommand and three flags on `spawn` (ADR-0014). In
 process they are `Workspace::fingerprint()` and the bounds on a `RunSpec`, which is the same
 loop without the subprocess: [`basis/examples/watch.rs`](../basis/examples/watch.rs).
-A run that a bound ended says which one, both as `RunReport::stopped_by` in process and as
-`run_finished`'s `stopped_by` on the stream, and the CLI exits `3` for all three of them —
-the exit-code contract of ADR-0015 is answerable without parsing prose. What it *spent* travels
-the same three ways: `RunReport::usage`, `run_finished`'s `usage`, and a `usage` object on the
-terminal record that `wait --json` and `list --json` read. basis ships no price table — prices are
-the host's — so the counts are the last basis-side fact between a run and a bill.
+A completed turn reports any limit that stopped it in `RunReport::stopped_by`
+and `run_finished.stopped_by`. The CLI exits `3` for a reached execution
+limit. `RunReport::usage` and `run_finished.usage` cover the turn. A durable
+task's terminal record carries cumulative observed usage. Operators supply
+their own pricing.
 
 `list` and the two continuation flags are the shell's way back into a durable conversation.
 Continuing is a **new task on an old conversation**: a task holding a terminal record accepts no
@@ -228,7 +196,7 @@ write error. A muted sink receives no further writes. Completion drops
 pending approval futures and drains queued events without asking new
 questions. The JSONL CLI reports a failed write even on a successful turn.
 
-## 3. Extension model (without embedding a scripting language)
+## 3. Extension model
 
 pi's extensions are TypeScript modules loaded into a TS host — free for them, expensive for a
 Rust binary. Equivalent coverage, Rust-native:
@@ -308,8 +276,10 @@ and its answer feeds the permission machinery a person drives; an interceptor an
 this happen, in this form*. mentra keeps the two apart for the same reason, and merging
 them would trade two honest contracts for one vague one.
 
-> If subprocess hooks + MCP prove too coarse, an embedded scripting layer (wasm or rhai) is the
-> escalation path — decided by evidence, not up front.
+[Code Mode](adr/0051-a-run-may-compose-its-tools-in-javascript.md) is a
+separate, optional way for a model to compose the tools available in one
+turn. Basis owns the JavaScript interface and evaluator. Mentra owns
+admission, scheduling and accounting of the nested calls.
 
 ## 4. Architecture
 
@@ -378,28 +348,20 @@ flowchart LR
   sess --> rt
 ```
 
-- **Crate layering mirrors pi's package layering**: mentra-provider ≈ pi-ai, mentra ≈
-  pi-agent-core, basis ≈ pi-coding-agent minus TUI. Basis is itself six crates,
-  split by dependency weight rather than by release schedule (they share one version):
-  **`basis`** is the in-process SDK and carries no protocol, no transport, and no TTY
-  code; **`basis-host`** is the adapter-neutral approval, session, and served-workspace kit
-  over it (ADR-0025); **`basis-tasks`** is the durable task layer, reachable from Rust without
-  the binary (ADR-0022); **`basis-acp`** is the ACP adapter over the SDK and host kit, opt-in by
-  dependency; **`basis-a2a`** is the A2A server over `basis-tasks` — or over a host's own tasks
-  (ADR-0033) — and the only crate that links an HTTP server (ADR-0028); **`basis-cli`** publishes the `basis` binary over all five libraries,
-  and the explicit `basis serve --acp` command is what an editor spawns. MCP and the A2A client
-  are default-on `mcp` and `a2a` features of `basis`, so an embedder can compile a core that has
-  never heard of either (ADR-0012, ADR-0028). The websocket bridge stays in the binary, marked extractable: it
-  is ACP-ecosystem tooling with no basis-specific knowledge, and never an identity argument
-  for basis.
-- **An A2A task is a basis task** (ADR-0028). `basis-a2a` runs no lifecycle of its own: each
-  accepted message is one detached `basis-tasks` spawn, a `contextId` is a conversation continued
-  with `Continuation::Named`, the terminal record is the A2A state, and `events.jsonl` is the SSE
-  stream. The serving process drives what it accepted and resumes the unsettled tasks on open, so
-  a restart costs a turn, never a task; `A2aService::shutdown` stops its drivers and records
-  nothing, so a turn cut off by a shutdown is continued by the next open like one cut off by a
-  crash (ADR-0032). What A2A adds — ids, the caller's message, the principal that sent it, its
-  push configs — is an index under `Tasks::host_dir("a2a")`, never inside a task directory.
+- **Six crates share one version.** `basis` is the SDK over Mentra. It keeps
+  provider clients even with default features disabled. The `mcp` feature
+  gates discovery and binding in Basis. The `a2a` feature also gates Mentra's
+  A2A client. The optional `responses-websocket` feature selects support for
+  a client transport. `basis-host` shares policy and session facilities,
+  `basis-tasks` drives durable work, `basis-acp` serves editors and
+  `basis-a2a` serves agents over HTTP. `basis-cli` binds them together and
+  owns the terminal and ACP WebSocket bridge.
+- **Workspace-backed A2A** (ADR-0028). Each accepted new task is a detached
+  `basis-tasks` spawn. A context continues via `Continuation::Named`.
+  The serving process drives accepted tasks and reattaches on restart.
+  `A2aService::shutdown` leaves unsettled work resumable. Task state belongs
+  to the executor. The A2A index stores public IDs, caller identity, context
+  order, message and push configuration under `Tasks::host_dir("a2a")`.
 - **A2A admission** ([ADR-0056](adr/0056-admission-and-conversation-order.md)).
   Follow-ups serialize by principal name and context through durable insertion.
   A persisted per-context sequence determines the predecessor even when wall
@@ -580,15 +542,10 @@ flowchart LR
   the `.git` carve-out — the last two carried in the complete `RuntimePolicy` every session
   it mints receives, so a shared runtime enforces each repository's posture in mentra's own
   words — its
-  declared tools, skills roots, and MCP connections. The last three are minted from its own config
-  and die with it while the registries underneath are the runtime's, so each is claimed at open and
-  released at drop. Declared tools and bridged MCP tools are claimed by name and registered for the
-  workspace's own tool audience, which is what keeps them out of every
-  other workspace's roster; skills roots are counted rather than
-  owned, because two repositories legitimately register the same user-scoped root and the
-  first to close must not take it from the second. Skills are the one thing that *does* travel
-  between workspaces on a shared runtime — a run can `load_skill` a sibling's skill while the
-  sibling is open, and cannot once it is not.
+  declared tools, skill roots and MCP connections. Live registrations
+  are shared with each run from this open. Declared and bridged tools are
+  scoped by audience. Skill roots are visible across the shared runtime
+  until their last registration is released.
 - **Lossless observation is a separate in-process seam.**
   `PreparedRun::register_agent_event_tap` forwards Mentra's complete provider-neutral
   `AgentEvent` values synchronously, unchanged, and in occurrence order before the bounded event

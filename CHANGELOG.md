@@ -5,6 +5,29 @@ All six crates — `basis`, `basis-host`, `basis-tasks`, `basis-acp`,
 live in `docs/adr/`; this file says what changed for someone upgrading.
 Releases before 0.15.0 are described by their tags and ADRs only.
 
+## Unreleased
+
+Requires Mentra 0.38.3. The SDK and event format have compatibility changes.
+
+- JSONL schema **4** adds `model_budget` to `stopped_by`. Strict decoders
+  should handle this value before accepting the new version.
+- `RunSpec` limits now cover all calls on one `PreparedRun`. For a fresh
+  allowance per turn, move those settings to `TurnOptions`. A turn can
+  narrow the same pool. A different counter is refused. Zero token
+  allowance refuses the input before admission.
+- `RunReport` adds `delivery`, `output_status` and `tool_calls`. Update
+  struct literals accordingly. After admission, sink failures are returned
+  in the report. Awaiting an approval ends with its turn. Both typed APIs
+  distinguish a final prose answer from a rejected or missing value.
+- Live runs retain their workspace registrations. Drop the runs as well as
+  the workspace before reusing a native tool name on the same runtime.
+- Tasks checkpoint input identity and observed spend across reattachment.
+  Old active tasks lack a per-input checkpoint until their next admission.
+  A2A records gain a per-context sequence. Follow-ups serialize within one
+  context while starts reserve quota by principal. Finish active work before
+  downgrading a writer that uses these new records.
+- [Explicit host example](basis/examples/explicit_host.rs) runs offline.
+
 ## 0.27.7 — 2026-12-18
 
 Additive. Requires Mentra 0.38.3.

@@ -71,9 +71,8 @@
 //!   ([`ServeConfig::with_authenticator`]): it turns a request's head into a
 //!   [`Principal`] before the body is read, and declares the card's
 //!   security schemes.
-//! - **Parts.** Text, data (handed to the model as JSON) and inline files of
-//!   a textual media type. A file by URL or binary bytes is refused: the
-//!   server never fetches what a caller names.
+//! - **Parts.** Text, data and textual inline files enter the prompt.
+//!   Other inline files go to the workspace or host. Files by URL are refused.
 //! - **Push notifications**, when the operator turns them on: configs stored
 //!   beside the task, every status change delivered at least once, across
 //!   restarts, only to webhooks that resolve to public addresses.

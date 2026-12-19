@@ -80,10 +80,17 @@ basis spawn --json "Explain the project" > events.jsonl
 basis "Summarize the project" > summary.md 2> progress.log
 ```
 
-Local tasks have a 30-minute default deadline. `--deadline` narrows that allowance,
-including for a task nobody has attached to yet: attaching after it expires settles
-the task as failed instead of starting work. Token budgets are soft; usage becomes
-known after a round finishes. Hitting a bound keeps work already committed.
+Local tasks default to a 30-minute deadline measured from spawn. Attached
+children inherit the earlier applicable deadline. Tool and token allowances
+apply to the task across all inbox turns and reattachments. The model round
+that crosses a token allowance can finish. A later input with no remaining
+tokens is refused before it reaches the model. A new `--session` or
+`--continue` invocation gets its own task limits.
+
+Event schema 4 recognizes `deadline`, `tool_budget`, `token_budget` and
+`model_budget` in `stopped_by`. The last one is the SDK's request limit.
+A broken JSONL writer can fail after the work ran. Inspect the conversation
+before retrying a command with effects.
 
 For attended runs, stdout carries the assistant's answer and stderr carries
 progress, tool activity, usage, and the next-step hint. At a shell, `spawn --json`

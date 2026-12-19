@@ -111,14 +111,9 @@ impl RunSpec {
         }
     }
 
-    /// Gives up on the run after `deadline`. Sugar into
-    /// [`bounds`](Self::bounds).
-    ///
-    /// Every bound here is a *graceful* end rather than a discarded run: the
-    /// event stream closes the way it always does, and whatever the model
-    /// committed before the bound tripped is kept. That is what makes bounding
-    /// an unattended run safe to do — the alternative, throwing the work away
-    /// for being one round too long, would make callers reluctant to set one.
+    /// Start the run clock on the first admitted turn. The deadline also
+    /// covers time between turns. Use [`TurnOptions::with_deadline`] to
+    /// give each call its own clock.
     pub fn with_deadline(self, deadline: Duration) -> Self {
         Self {
             bounds: self.bounds.with_deadline(deadline),

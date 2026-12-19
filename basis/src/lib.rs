@@ -1,11 +1,9 @@
 //! basis — the in-process SDK of [basis](https://github.com/oops-rs/basis), an
 //! embeddable agent harness built on [Mentra](https://github.com/oops-rs/mentra).
 //!
-//! This crate is the harness itself: workspace discovery (AGENTS.md, skills,
-//! templates, `.basis/tools.json`, `.mcp.json`), the run lifecycle, one event
-//! stream, and the seams a host plugs into (approval, hooks). It carries no
-//! protocol, no transport and no terminal code, so an embedder's dependency
-//! graph states what they actually use (ADR-0011).
+//! Open a repository or supply your own model, tools and context. Mentra
+//! provides network clients and the agent loop. The ACP and A2A servers and
+//! the terminal interface live in separate crates (ADR-0011).
 //!
 //! Embedding surfaces, in order of preference:
 //!
@@ -55,12 +53,9 @@
 //! - **`code-mode`** (opt-in) lets a host offer `code` to an individual run
 //!   with `RunProfile::with_code_mode()`. Scripts compose that run's tools
 //!   through Mentra's dispatcher (ADR-0051).
-//! - **`mcp`** (default) — `.mcp.json` discovery and the MCP binding of the
-//!   tool contract. Built without it, the crate has no MCP concept at all: no
-//!   `McpConfig` on a run, no servers registered, and a run header that names
-//!   none (ADR-0012). Custom tools remain, because MCP was only ever one of the
-//!   ways to reach them: [`tools::declared`] is core, and a workspace's
-//!   `.basis/tools.json` works in a build that has never heard of MCP.
+//! - **`mcp`** (default) enables Basis discovery and registration of MCP
+//!   servers. Mentra still includes its client when this binding is off.
+//! - **`responses-websocket`** enables Mentra’s optional Responses transport.
 //! - **`a2a`** (default) — `.basis/a2a.json` discovery and the A2A binding
 //!   (ADR-0028): each named remote agent reachable from `spawn` as
 //!   `@<agent> <task>` (ADR-0029), through mentra's A2A client, from a set a

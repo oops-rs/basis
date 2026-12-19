@@ -1,11 +1,11 @@
 //! Putting one host's own native tools on the runtime a workspace borrows,
-//! and taking the claim back when the workspace goes.
+//! and releasing it after the workspace and its runs drop.
 //!
 //! The shape is [`declared`](super::declared::registry)'s, because the problem
 //! is the same one: the tool registry is the *runtime's* and single, while what
 //! is being registered belongs to one open. So a name is claimed before
 //! anything is registered, and the claim — with the tool under it — is released
-//! when the workspace holding it goes.
+//! when the last holder of its registration drops.
 //!
 //! Where it differs is who may join. A declaration is data, so a second live
 //! open of one directory that declares the same thing is provably asking for

@@ -20,16 +20,9 @@
 //!
 //! # What a cached workspace holds open
 //!
-//! Its MCP connections and its hook registrations on the runtime, both of
-//! which have to outlive every session minted from it, and — unless the
-//! template turned it off — a watch on its A2A files, so an agent the
-//! operator adds reaches sessions already running (ADR-0031 §4). A workspace
-//! dropped while a session still runs takes that session's servers and its
-//! `.basis/hooks.json` with it. Nothing here evicts, therefore: `session/close`
-//! reaches basis after the fact, and a turn still unwinding would be the one
-//! paying for the tidiness. The bound is the number of distinct directories one
-//! server is asked about, which is the number of repositories a person has
-//! open.
+//! Each cached open shares registrations with its live runs. The source
+//! also holds the optional A2A watch so configuration changes reach new
+//! turns (ADR-0031). The cache lasts for the life of this source.
 
 use std::{
     collections::{BTreeMap, HashMap},

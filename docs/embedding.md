@@ -4,27 +4,29 @@
 > [`ARCHITECTURE.md`](ARCHITECTURE.md); the decisions are in [`adr/`](adr/); the closed ledger of the
 > SDK-first transition is [`archive/REDESIGN.md`](archive/REDESIGN.md).
 
-In-process, the harness is **`basis`** — the run lifecycle, workspace discovery, the
-event stream, and the seams, with no protocol, no transport, and no terminal code in the
-graph. `basis-acp` is the ACP adapter over it and the `basis` binary is the CLI over both, so
-an embedding host compiles only what it runs
-([ADR-0011](adr/0011-layered-crates.md)):
+The `basis` crate provides workspace discovery, tool and approval interfaces,
+execution, and observation. Mentra provides the agent loop and network clients.
+Protocol servers and terminal rendering live in the adapter crates
+([ADR-0011](adr/0011-layered-crates.md)).
+
+This guide describes the checkout. To exercise the [unreleased contracts](../CHANGELOG.md#unreleased),
+point your dependency at the SDK directory in a local checkout.
 
 ```toml
 [dependencies]
-basis = "0.18.0"
+basis = { path = "../basis/basis" }
 ```
 
-MCP is a default-on `mcp` feature rather than a fixed part of the core:
-`default-features = false` compiles a `basis` with no MCP concept at all — no `.mcp.json`
-discovery, no servers registered ([ADR-0012](adr/0012-one-contract-many-bindings.md)).
-A2A sits beside it as the default-on `a2a` feature: `.basis/a2a.json` discovery,
-`WorkspaceBuilder::with_a2a`, and each named remote agent a `spawn` target, `@<agent> <task>`,
-through mentra's A2A client ([ADR-0028](adr/0028-a2a-is-the-agent-to-agent-protocol.md),
-[ADR-0029](adr/0029-a-remote-agent-is-a-spawn-target.md)), from a set the host can reload or watch
-while it runs ([Remote agents stay live](#remote-agents-stay-live)).
-Off, it drops that client and the `a2a-lf` wire types with it, because mentra gates them
-behind its own `a2a` feature.
+| Feature | Default | Effect |
+|---|---|---|
+| `mcp` | on | Discovers and registers MCP tools. Mentra still includes the underlying client when disabled. |
+| `a2a` | on | Adds A2A configuration, reload and the client adapter. Peer resolution remains available without it. |
+| `code-mode` | off | Compiles the JavaScript evaluator. Each run also needs `RunProfile::with_code_mode()`. |
+| `responses-websocket` | off | Enables the Responses WebSocket client. |
+
+Use `default-features = false` to omit both default bindings. Cargo unifies
+features across dependencies, so other crates in your application may enable
+them again.
 
 ## Choose the source of context
 
@@ -58,6 +60,12 @@ let report = run
 That is the shape to reach for whenever a host sends more than one prompt at a repository:
 twenty runs read `AGENTS.md` once, resolve the model once, and share one set of MCP
 connections. A `Workspace` is `Send + Sync`, so the runs can be spawned tasks.
+
+Both `prepare` and `resume` return an owned run. Its native and declared tools,
+MCP connections, hooks and skill roots remain available if you drop the
+workspace. When replacing a registration on the same runtime, release the
+workspace and all its runs. `with_workspace` is optional and gives access to
+the full workspace through `run.workspace()`.
 
 For a conversation rather than a one-shot, keep the run and send again — the session
 survives the turn, so the model sees everything said so far:
@@ -114,18 +122,45 @@ let report = basis::run(
 ).await?;
 ```
 
-A path and a prompt are all they take; anything more — a model, an endpoint, a bound — is
-the same shape one call earlier, `Workspace::builder` and a `RunSpec`. The bounds are
-builders on `RunSpec`, and `report.stopped_by` carries the distinction the exit code
-makes: `Some(basis::Bound::Deadline)`, `Some(basis::Bound::ToolBudget)`,
-`Some(basis::Bound::TokenBudget)`, or `None` when the work is what ended the run:
+### Limits and delivery
+
+| Scope | Set it on | Lifetime |
+|---|---|---|
+| Run | `RunSpec` or `PreparedRun::with_bounds` | All calls on that prepared run, including failed turns |
+| One turn | `TurnOptions` | Only this call. It can narrow the remaining limits. |
+| Shared token allowance | `BudgetPool` | All runs and turns drawing on that pool |
+| Durable task | `basis_tasks::RunSpec` | All inputs and attaches of one task |
 
 ```rust
-let spec = basis::RunSpec::new("bump the deps and fix the fallout")
-    .with_deadline(Duration::from_secs(600))
+let spec = basis::RunSpec::new("Review the changes")
+    .with_deadline(std::time::Duration::from_secs(600))
     .with_tool_budget(40)
     .with_token_budget(200_000);
+let mut run = workspace.prepare(spec)?;
+let turn = basis::TurnOptions::default().with_model_budget(4);
+let report = run.execute_with_approver_and_options(sink, approver, turn).await?;
 ```
+
+A relative run deadline starts with the first admitted turn. Time between
+turns counts. `run.spend()` reports cumulative usage and tool starts since
+prepare or resume. `report.usage` and `report.tool_calls` cover one turn.
+To reset an allowance on each turn, supply it only on `TurnOptions`. A
+model request limit counts retries. A turn may narrow its configured pool
+with `with_token_allowance`. A different pool gives `DifferentBudgetPool`.
+
+`report.stopped_by` names a deadline, tool, model or token limit. A token
+limit can coexist with a successful answer. An exhausted allowance discovered
+before admission returns `RunError::BudgetExhausted` without appending a
+prompt. Use `RunError::stopped_by()` to classify such a refusal.
+
+A sink rejecting `run_started` prevents execution. After that header, the
+first I/O error mutes the observer for the rest of this turn. The report
+retains the outcome, original sink and `delivery.failure` with the event name
+and I/O error. `delivery.lagged` counts session events skipped by the receiver.
+Check delivery independently before deciding how to present a result. Never
+repeat a tool call solely because its progress message failed to arrive.
+When a turn ends, Basis drops pending approval futures. Approvers should
+release any associated questions on drop and bound their own external I/O.
 
 ## One runtime, many workspaces
 
@@ -150,19 +185,12 @@ resolution and one history store rather than N. `Workspace::open("/repo")` is un
 the split: it is the same call with a private runtime built behind it, bound to that path,
 and a single-repository host never meets the type.
 
-What sharing shares is the runtime's; the rest stays the workspace's. The model is a
-*policy* on `RuntimeBuilder::with_model` that a workspace overrides with its own
-`with_model`, and the resolved id is the workspace's fact either way. Skills land on the one
-tool registry, so a skill one workspace registered is loadable by another's runs, while
-`Workspace::skills` still reports only its own. MCP connections are workspace-owned — minted
-from that repository's config, shut down when it drops — and their tools are registered for
-that workspace's own tool audience, so a sibling's `mcp__*` is out of reach rather than merely
-unlisted; a name two repositories both configure is still claimed once and suffixed for the
-second. Declared tools work the same way. Hooks stay per workspace too: each open registers
-its own chain live on the runtime and drops it when the workspace goes. `ShellAccess` and the
-`.git` carve-out ride in the complete `RuntimePolicy` every session receives, so a shared
-runtime enforces each repository's posture in mentra's own words — including its memory roots,
-which a runtime-wide policy could not carry.
+The shared runtime sets the default provider and model. Each workspace may
+override the selected model. `workspace.skills()` snapshots registered roots
+at open, including those shared by other live workspaces and runs. A later
+registration can change what is loadable. MCP, native and declared tool
+registrations use the workspace audience. Each session carries its own policy
+and its workspace's live hook chain.
 
 Conversations on a shared runtime are tagged per minted session with the workspace's
 identifier. `store::list` — and ACP's `session/list` over it — therefore returns only that
@@ -191,8 +219,7 @@ workspace in hand.
 
 A strict embedding host can turn Basis's conventions into explicit inputs instead of
 depending on ambient repository or home files
-([ADR-0024](adr/0024-host-defined-runtime-contracts.md)). The contract introduced in Basis 0.8;
-the current workspace uses Mentra 0.26. Its consume/rebuild half is retired
+([ADR-0024](adr/0024-host-defined-runtime-contracts.md)). The consume/rebuild API was retired
 ([ADR-0026](adr/0026-the-rebuild-half-of-reuse-is-deferred.md)), so a pooling host opens a fresh
 workspace per checkout with the posture below. For a one-shot private runtime, the builder
 accepts a provider-core implementation directly;
@@ -343,41 +370,25 @@ lock or other resource that callback needs.
 
 ## What the repository says about its model
 
-`Workspace::open("/repo")` reads `.basis/config.json` and the global
-`config.json` itself, because opening a path is what reads a repository's
-conventions — the same reason it reads `AGENTS.md` and `.mcp.json` without
-being asked to. Everything a host states explicitly still wins:
-`WorkspaceBuilder::with_model` and every `RuntimeBuilder` knob layer *above*
-the file, and the file layers above the environment.
-
-A host building a `Runtime` of its own gets nothing automatically, and that is
-deliberate: a shared runtime's provider, credential and endpoint were settled
-before any workspace existed, so a repository's file has nothing to reach
-there. Apply it yourself if you want one to speak for the process:
+The SDK reads no `config.json` unless the host asks. `Workspace::open` can
+still discover instructions, skills, tools and other workspace conventions.
+To follow the CLI's model configuration lookup explicitly, pass the result to
+the workspace builder ([ADR-0046](adr/0046-the-sdk-reads-no-config-file-it-was-not-handed.md)).
 
 ```rust
-use std::path::Path;
-use basis::{Config, Runtime};
-
-// `None` reads no global file; `Config::discover_default` finds the user's.
-let config = Config::discover(Path::new("/repo"), None)?;
-let runtime = Runtime::builder().with_config(&config).build()?;
+let root = std::path::Path::new("/repo");
+let config = basis::Config::discover_default(root)?;
+let workspace = basis::Workspace::builder(root)
+    .with_config(config)
+    .open()
+    .await?;
 ```
 
-`with_config` fills the provider, the endpoint and the model policy **only
-where the builder was told nothing** — order does not matter, because what it
-reads is emptiness rather than who spoke last. On a shared runtime the file's
-`model` still applies per workspace (ADR-0018 already makes that an override)
-and its `effort` becomes the default for a `RunSpec` that asked for none, so
-one server over many repositories gives each the model it chose.
-
-`Config::default()` says nothing, which is how
-`WorkspaceBuilder::with_config(Config::default())` turns discovery off for a
-host whose own configuration is the only configuration. `Workspace::config()`
-and `Workspace::config_files()` report what took effect and which file said so.
-There is no `api_key` key and there will not be one: a credential belongs to
-the environment, which is the same ruling the rest of the surface makes.
-[conventions.md](conventions.md) has the keys.
+Use `with_config_file(path)` for a specific file. If you build a shared
+runtime, apply the configuration to its builder as well, before opening
+workspaces on it. Explicit builder values take precedence. Inspect
+`workspace.config()` and `workspace.config_files()` for the resolved settings
+and sources. See [conventions](conventions.md) for supported keys.
 
 ## Programmatic hooks and workspace tools
 
@@ -679,27 +690,25 @@ is no value and `output` returns `Err`. Put the stopping condition in the descri
 "call this once you have read every changed file" — which is exactly the wording the
 default mode warns you against.
 
-That `Err` is an `OutputFailure`, not a bare error, because the turn still happened. Its
-`error` field is the same `RunError` as ever — `OutputMismatch` for an answer the type
-refused, `Runtime` for a turn that failed or never answered — and its `report` is the
-`RunReport` the turn earned: what it spent, which bound stopped it, and the sink it wrote
-to, all of which a fan-out charging one allowance needs whether or not a value came out.
-`.map_err(RunError::from)` if you only want the error:
+The value-or-error API returns `OutputFailure` with its `error` and an optional
+`report`. The validated multipart API returns `OutputAttemptReport` with an
+`OutputAttempt` of `Accepted`, `Mismatch` or `Missing`. Both use the same
+execution path. Inspect `report.output_status` for a typed turn.
 
-```rust
-match run.output::<Findings, _, _>(prompt, findings_spec().with_tools(), sink, basis::AllowAll).await {
-    Ok(output) => …,
-    Err(failure) => {
-        // A budget, not a broken provider — and what it cost to find out.
-        let report = failure.report.expect("the turn ran");
-        eprintln!("{}: stopped by {:?} after {} tokens",
-            failure.error, report.stopped_by, report.usage.total_tokens());
-    }
-}
-```
+| OutputStatus | Meaning |
+|---|---|
+| `Accepted` | The committed value decoded into the requested type. |
+| `Mismatch` | The value was committed but could not be decoded. |
+| `Prose(text)` | A new final assistant message contained prose without a terminal attempt. The host may choose to use this text. |
+| `Rejected` | A validator rejected a candidate and the completed turn produced no accepted correction. |
+| `Missing` | The completed turn produced no usable value. Check `stopped_by`. |
+| `Failed` | The runtime failed. Inspect the typed error and any bound. |
 
-`report` is `None` only when there was no turn to report on: an empty prompt, an option set
-that cannot be drawn, or a sink that refused a write.
+A text fallback never comes from earlier turns, tool preambles or lost
+progress events. For `output`, the original runtime error belongs to
+`OutputFailure::error`. For the validated API it belongs to
+`RunReport::failure`. Input or setup failures can occur before a report
+exists. An I/O failure after admission remains in `report.delivery`.
 
 ## One allowance, many runs
 
@@ -941,7 +950,7 @@ asking the store, so *nowhere* is not available for that one file.
 ## Durable, resumable tasks (`basis-tasks`)
 
 Everything above is one run: a `Workspace`, a `RunSpec`, a turn that ends when the model
-stops. `basis-tasks` is a sibling crate, over `basis` alone, for the other shape — a task
+stops. `basis-tasks` builds on the SDK and host kit for a task
 that outlives the process that started it, resumable from a durable handle, driven by
 whichever process next attaches ([ADR-0017](adr/0017-structured-agent-concurrency.md),
 [ADR-0019](adr/0019-the-filesystem-is-the-coordination-surface.md),
@@ -951,7 +960,7 @@ directly:
 
 ```toml
 [dependencies]
-basis-tasks = "0.18.0"
+basis-tasks = { path = "../basis/basis-tasks" }
 ```
 
 ```rust
@@ -971,12 +980,21 @@ peer. `Approve::Prompt` needs a `PromptHost` supplied — a library has no termi
 any more than `basis` itself does — and showing a task's progress live is a `LiveSink` a
 caller plugs in per call rather than something the crate decides for you.
 
-A task's cancel cuts its running turn short: the executor watches for the cancel marker while a
-turn runs and cancels the turn when it appears, so `Tasks::cancel` lands within a poll interval
-rather than at the end of the turn. A task whose process died mid-turn is continued by its next
-attach rather than re-driven or settled, and a tool call that was running is reported to the
-model as of unknown effect, never run again
-([ADR-0032](adr/0032-an-interrupted-turn-is-continued.md)).
+Cancellation signals the running turn. On restart, a task uses the input ID
+and the transcript position sampled at admission to distinguish uncommitted
+work, an interrupted tool round, and a completed answer awaiting delivery.
+A committed receipt can repair the inbox without another model call. A tool
+interrupted during execution has an unknown effect. The executor continues
+from the transcript and does not replay that call itself
+([ADR-0032](adr/0032-an-interrupted-turn-is-continued.md),
+[ADR-0055](adr/0055-durable-input-checkpoints.md)).
+
+The driver checkpoints reported usage and observed tool starts independently
+of the capped progress journal. Recovery counts the last durable snapshot.
+A process exit before a charge has been reported and checkpointed can leave
+an incomplete total. Use provider records for billing. Active tasks written
+before input checkpoints use their original recovery policy until the next
+admission.
 
 Three knobs exist for a host that drives tasks on someone else's behalf, as `basis-a2a` does:
 
@@ -1029,7 +1047,7 @@ workspace its source opens, every `DEFAULT_A2A_WATCH_INTERVAL` (2 s), and
 asked.
 
 An agent whose card could not be fetched is not dropped: it stays configured, is listed by
-`Workspace::a2a_agents()` (a `Vec<String>` of the current names), and `@<agent>` tries it again
+`Workspace::remote_agents()` (a `Vec<String>` of the current names), and `@<agent>` tries it again
 when asked, at most once per `A2A_RETRY_BACKOFF` (30 s).
 
 ## Serving A2A from your own host
@@ -1045,6 +1063,13 @@ flags set: `with_token` or `with_principal` (repeatable), `with_approval(Inbound
 be served safely, and `OpenError` names which: a principal set with a repeated name or token, an
 extended card with no token to serve it to, or push or asking on a tokenless server whose
 anonymous callers were not trusted explicitly.
+
+A hosted service can run `TaskHost::start` concurrently for independent
+contexts. For the same principal and context, the next start receives the
+previously accepted host ID. The service counts pending starts against
+the principal's quota and releases abandoned reservations. A persisted
+sequence preserves this order across restarts and clock adjustments
+([ADR-0056](adr/0056-admission-and-conversation-order.md)).
 
 Every request method on `A2aService` (send, get, list, cancel, subscribe and the push configs)
 takes the caller first, as `caller: &Principal`, because every task-scoped answer depends on who

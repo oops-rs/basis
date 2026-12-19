@@ -18,11 +18,11 @@ Basis bridges the gap between raw LLM agent runtimes and production applications
 
 ## Highlights
 
-- 🧩 **Embeddable Rust SDK** — Library-first design (`basis`) with no transport, protocol, or terminal dependencies in the core. Open a `Workspace`, mint runs, stream typed events, and set execution bounds.
+- 🧩 **Embeddable Rust SDK** — The SDK uses Mentra’s model clients and leaves protocol servers and terminal rendering to the adapters. Open a `Workspace`, mint runs, stream typed events, and set execution bounds.
 - 🔌 **Standard Protocol Serving** — Native support for the **Agent Client Protocol (ACP)** over stdio and WebSockets (for Zed, JetBrains, and Web UIs) and the **Agent-to-Agent (A2A v1.0)** protocol for multi-agent delegation.
 - 📁 **Durable Filesystem-Coordinated Tasks** — Headless, asynchronous execution with persistent task handles, inboxes, and message correlation. Advances only while a process is attached (`fs2` file locks)—no background daemons or resident schedulers required.
 - 🧭 **Workspace Conventions & Discovery** — Automatically discovers `AGENTS.md` (and `CLAUDE.md`), hierarchical skills, prompt templates (`.basis/templates/`), declared tools, and Model Context Protocol (`.mcp.json`) servers.
-- 🛡️ **Execution Bounds & Approvals** — Precise constraints on wall-clock deadlines, tool invocation counts, and token budgets. Customizable approval policies (`always`, `never`, `prompt`, or custom trait implementations).
+- 🛡️ **Execution Bounds & Approvals** — Run deadlines, tool limits and soft budgets based on provider-reported tokens. Customizable approval policies (`always`, `never`, `prompt`, or custom trait implementations).
 - ⚡ **Clean Layered Architecture** — Six focused crates split by dependency weight, allowing applications to compile only what they actually use.
 
 ---
@@ -33,8 +33,8 @@ Basis is organized into six crates split by dependency weight ([ADR-0011](docs/a
 
 | Crate | Purpose | Key Responsibilities |
 |---|---|---|
-| [`basis`](basis/) | Core SDK | Workspace discovery, run lifecycle, event streaming, bounds, and execution seams. No network, transport, or terminal dependencies. |
-| [`basis-host`](basis-host/) | Host Kit | Adapter-neutral policy, approval gates, session management, and runtime pools ([ADR-0025](docs/adr/0025-basis-host.md)). |
+| [`basis`](basis/) | Core SDK | Workspace discovery, run lifecycle, event streaming, bounds, and execution seams. Network clients come through Mentra. Server adapters and the CLI are separate crates. |
+| [`basis-host`](basis-host/) | Host Kit | Adapter-neutral policy, approval gates, session management, and runtime pools ([ADR-0025](docs/adr/0025-the-host-kit-is-a-crate.md)). |
 | [`basis-tasks`](basis-tasks/) | Durable Tasks | Filesystem-coordinated task lifecycle, locks (`fs2`), inboxes, journals, and crash recovery ([ADR-0017](docs/adr/0017-structured-agent-concurrency.md), [ADR-0019](docs/adr/0019-the-filesystem-is-the-coordination-surface.md)). |
 | [`basis-acp`](basis-acp/) | ACP Adapter | Serves the Agent Client Protocol over stdio or WebSocket bridge for editors and UIs. |
 | [`basis-a2a`](basis-a2a/) | A2A Server | Serves workspaces to remote agents over HTTP/JSON and JSON-RPC with workflows and file exchange ([ADR-0028](docs/adr/0028-a2a-is-the-agent-to-agent-protocol.md), [ADR-0050](docs/adr/0050-a-served-agent-may-be-held-to-workflows.md)). |
@@ -192,7 +192,9 @@ cargo run --locked -p basis --no-default-features --example explicit_host
 
 ### Install the SDK
 
-Add `basis` to your application's `Cargo.toml`:
+The basic example works with the published SDK below. For the run-wide
+limits, delivery reports and event schema in this checkout, see the
+[unreleased changes](CHANGELOG.md#unreleased) and use a local path dependency.
 
 ```toml
 [dependencies]
@@ -246,7 +248,7 @@ println!("{}", second_turn.final_message.unwrap_or_default());
 ### Feature Flags
 
 - **`code-mode`** (opt-in) lets an SDK host offer JavaScript tool calls to an individual run with `RunProfile::with_code_mode()`. See [Code Mode in the SDK](docs/embedding.md#code-mode-for-one-run).
-- **`mcp`** (*default*): Model Context Protocol support (`.mcp.json` discovery and client connections). Disable via `default-features = false` for environments requiring no MCP footprint.
+- **`mcp`** (*default*): Model Context Protocol support (`.mcp.json` discovery and client connections). Disabling this feature removes Basis discovery and registration. Mentra still includes its MCP client.
 - **`a2a`** (*default*): Agent-to-Agent client support (`.basis/a2a.json` discovery and remote delegation).
 
 See the [Embedding Guide](docs/embedding.md) and [Runnable Examples](basis/examples/) for advanced patterns including custom approvers, event taps, and shared runtime pools.
@@ -255,7 +257,10 @@ See the [Embedding Guide](docs/embedding.md) and [Runnable Examples](basis/examp
 
 ## Workspace Conventions
 
-Basis loads configuration and context files directly from the workspace:
+The CLI discovers configuration and context files. The SDK reads model
+configuration only when the host supplies it or requests lookup explicitly.
+Use `without_discovery()` to opt out of the remaining workspace and home
+discovery. See [configuration in the SDK](docs/embedding.md#what-the-repository-says-about-its-model).
 
 | Path | Purpose |
 |---|---|
@@ -269,7 +274,7 @@ Basis loads configuration and context files directly from the workspace:
 
 ### Precedence
 
-Settings are resolved in strict order:
+For settings supplied through the CLI or explicit SDK lookup, precedence is
 **CLI Flags / Builder Options** > **Workspace Config** (`.basis/config.json`) > **Global Config** (`~/.config/basis/config.json`) > **Environment Variables**.
 
 ### Important Environment Variables
