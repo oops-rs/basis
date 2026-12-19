@@ -182,6 +182,10 @@ protocol- and transport-free.
 
 ### Turn completion and observation
 
+Event schema 4 includes `model_budget` in `stopped_by` for the SDK's per-turn
+model request limit. Retries count. The CLI exposes deadline, tool and token
+limits. A preflight refusal can be classified via `RunError::stopped_by`.
+
 Both typed entry points use one reserved terminal tool and one validation
 path. A lossless per-turn observer counts usage and tool starts and records
 terminal attempts. `RunReport::output_status` distinguishes a decoded answer,

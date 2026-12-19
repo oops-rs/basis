@@ -1065,6 +1065,7 @@ async fn missing_output_is_turn_local_even_without_a_working_sink() {
     ));
     let report = failed.report.unwrap();
     assert_eq!(report.output_status, Some(OutputStatus::Failed));
+    assert_eq!(report.stopped_by, Some(Bound::ModelBudget));
     assert!(report.final_message.is_none());
 }
 

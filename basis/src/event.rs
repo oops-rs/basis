@@ -15,7 +15,7 @@
 //! does not understand. The last line is always [`Event::RunFinished`].
 //!
 //! ```jsonl
-//! {"seq":0,"type":"run_started","schema":3,"basis":"0.1.0","workspace":"/repo",...}
+//! {"seq":0,"type":"run_started","schema":4,"basis":"0.1.0","workspace":"/repo",...}
 //! {"seq":1,"type":"assistant_delta","text":"Looking at "}
 //! {"seq":2,"type":"run_finished","status":"ok"}
 //! ```
@@ -39,7 +39,10 @@ pub use jsonl::JsonlWriter;
 /// field on an existing event, a new internally tagged enum variant makes a
 /// schema-1 serde reader reject that line, so the header must let a reader
 /// refuse the stream before encountering it.
-pub const EVENT_SCHEMA_VERSION: u32 = 3;
+///
+/// Schema 4 extends the closed wire vocabulary for `stopped_by` with
+/// `model_budget`. An older serde reader may reject this value.
+pub const EVENT_SCHEMA_VERSION: u32 = 4;
 
 /// One line of the stream: a sequence number and the event itself, flattened
 /// so a line is a single flat JSON object.
@@ -675,8 +678,8 @@ mod tests {
 
         assert_eq!(json["type"], "run_started");
         assert_eq!(
-            json["schema"], 3,
-            "bindings replaced three fields in schema 3"
+            json["schema"], 4,
+            "model request limits have a wire tag from schema 4"
         );
         assert_eq!(json["context_files"][0]["scope"], "workspace");
         assert!(

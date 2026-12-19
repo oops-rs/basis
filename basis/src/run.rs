@@ -217,6 +217,8 @@ pub enum Bound {
     Deadline,
     /// [`RunSpec::with_tool_budget`] — the run made all the calls it had.
     ToolBudget,
+    /// The main model request allowance, including failed attempts and retries.
+    ModelBudget,
     /// [`RunSpec::with_token_budget`], or a [`BudgetPool`](crate::BudgetPool)
     /// the run drew dry — it spent its allowance and was refused another round.
     ///
@@ -241,11 +243,22 @@ pub enum Bound {
 }
 
 impl Bound {
+    /// Classifies the runtime's hard limits before any display conversion.
+    pub fn from_failure(error: &RunFailure) -> Option<Self> {
+        match error {
+            RunFailure::DeadlineExceeded => Some(Self::Deadline),
+            RunFailure::ToolBudgetExceeded(_) => Some(Self::ToolBudget),
+            RunFailure::ModelBudgetExceeded(_) => Some(Self::ModelBudget),
+            _ => None,
+        }
+    }
+
     /// The stable string id basis writes for this bound.
     pub const fn type_tag(self) -> &'static str {
         match self {
             Self::Deadline => "deadline",
             Self::ToolBudget => "tool_budget",
+            Self::ModelBudget => "model_budget",
             Self::TokenBudget => "token_budget",
         }
     }
@@ -255,6 +268,7 @@ impl Bound {
         match tag {
             "deadline" => Some(Self::Deadline),
             "tool_budget" => Some(Self::ToolBudget),
+            "model_budget" => Some(Self::ModelBudget),
             "token_budget" => Some(Self::TokenBudget),
             _ => None,
         }
@@ -546,7 +560,12 @@ mod tests {
             assert_eq!(written.as_str().expect("string"), effort.type_tag());
         }
 
-        for bound in [Bound::Deadline, Bound::ToolBudget, Bound::TokenBudget] {
+        for bound in [
+            Bound::Deadline,
+            Bound::ToolBudget,
+            Bound::ModelBudget,
+            Bound::TokenBudget,
+        ] {
             let written = serde_json::to_value(bound).expect("serializes");
             assert_eq!(written.as_str().expect("string"), bound.type_tag());
             assert_eq!(Bound::from_type_tag(bound.type_tag()), Some(bound));

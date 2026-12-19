@@ -100,12 +100,12 @@ async fn model_budget_counts_retry_attempts_and_preserves_the_wire_outcome() {
     );
     assert_eq!(report.outcome, expected);
     assert_eq!(report.final_message, None);
-    assert_eq!(report.stopped_by, None);
+    assert_eq!(report.stopped_by, Some(basis::Bound::ModelBudget));
     assert!(matches!(
         report.sink.events().last(),
         Some(Event::RunFinished {
             outcome,
-            stopped_by: None,
+            stopped_by: Some(basis::Bound::ModelBudget),
             ..
         }) if outcome == &expected
     ));

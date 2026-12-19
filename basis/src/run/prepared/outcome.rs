@@ -30,7 +30,7 @@ pub(super) enum Ended<'a> {
 /// Two sources, asked in this order because only one of them is the runner's
 /// own account. mentra records a graceful early end at the boundary it decides
 /// on — reachable here through the caller's clone of the options — while
-/// [`tripped_bound`] can only read a failure after the fact. So the record is
+/// [`Bound::from_failure`] can only read a failure after the fact. So the record is
 /// consulted first and on *both* arms: a run that ends on its token budget with
 /// the assistant's answer already committed returns an ordinary `Ok` carrying
 /// ordinary prose, and nothing in that result says an allowance is why there is
@@ -49,22 +49,7 @@ pub(super) fn ended_on(
         // `EarlyEnd` is non-exhaustive, and a variant basis has not been taught
         // is not a bound basis can name. Falling through leaves the failure to
         // speak for itself rather than guessing.
-        _ => error.and_then(tripped_bound),
-    }
-}
-
-/// Which of the run's own bounds ended the turn, if one did.
-///
-/// Classified here, from the typed error, rather than left for someone to
-/// recognize in a message later — a caller matching on prose would break the
-/// first time mentra reworded one.
-pub(super) fn tripped_bound(error: &mentra::error::RuntimeError) -> Option<Bound> {
-    match error {
-        mentra::error::RuntimeError::DeadlineExceeded => Some(Bound::Deadline),
-        mentra::error::RuntimeError::ToolBudgetExceeded(_) => Some(Bound::ToolBudget),
-        // Everything else is a failure of the work, not of the allowance: a
-        // provider error, a cancelled turn, an unreadable transcript.
-        _ => None,
+        _ => error.and_then(Bound::from_failure),
     }
 }
 
@@ -116,18 +101,21 @@ mod tests {
         use mentra::error::RuntimeError;
 
         assert_eq!(
-            tripped_bound(&RuntimeError::DeadlineExceeded),
+            Bound::from_failure(&RuntimeError::DeadlineExceeded),
             Some(Bound::Deadline)
         );
         assert_eq!(
-            tripped_bound(&RuntimeError::ToolBudgetExceeded(40)),
+            Bound::from_failure(&RuntimeError::ToolBudgetExceeded(40)),
             Some(Bound::ToolBudget)
         );
 
         // A run the provider refused is a failure, and a shell script that
         // retried it as if it had merely run out of time would retry forever.
-        assert_eq!(tripped_bound(&RuntimeError::EmptyAssistantResponse), None);
-        assert_eq!(tripped_bound(&RuntimeError::Cancelled), None);
+        assert_eq!(
+            Bound::from_failure(&RuntimeError::EmptyAssistantResponse),
+            None
+        );
+        assert_eq!(Bound::from_failure(&RuntimeError::Cancelled), None);
     }
 
     /// The options a run that ended on `end` hands back to whoever kept a clone.

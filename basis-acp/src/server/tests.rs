@@ -349,8 +349,7 @@ fn initialize_claims_images_and_not_audio() {
 
 #[test]
 fn every_bound_names_a_stop_reason_a_client_can_act_on() {
-    // The two that map exactly, and the one that does not. What matters for
-    // all three is what they are *not*: `Cancelled` is reserved for
+    // `Cancelled` is reserved for
     // `session/cancel`, and `Refusal` promises the client that the prompt is
     // being dropped from the conversation — which a bound never does, because
     // committed work is kept (ADR-0014).
@@ -370,6 +369,7 @@ fn every_bound_names_a_stop_reason_a_client_can_act_on() {
 
     for bound in [
         basis::Bound::Deadline,
+        basis::Bound::ModelBudget,
         basis::Bound::ToolBudget,
         basis::Bound::TokenBudget,
     ] {

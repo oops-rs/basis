@@ -388,6 +388,16 @@ pub enum RunError {
 }
 
 impl RunError {
+    /// Also classifies an exhausted allowance refused before the stream opens.
+    /// For graceful endings always read the report's `stopped_by` first.
+    pub fn stopped_by(&self) -> Option<crate::Bound> {
+        match self {
+            Self::BudgetExhausted { .. } => Some(crate::Bound::TokenBudget),
+            Self::Runtime(error) => crate::Bound::from_failure(error),
+            _ => None,
+        }
+    }
+
     /// Whether this failure means another holder already has the conversation open.
     pub fn is_open_elsewhere(&self) -> bool {
         matches!(

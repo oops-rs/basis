@@ -255,8 +255,8 @@ pub(super) fn usage_update(
 /// `-32603` told a client that set a budget that basis had broken, which is the
 /// one reading that is certainly wrong.
 ///
-/// Two of the three land on a name ACP already has. The third does not, and the
-/// choice is between four wrong answers:
+/// Token, model and tool budgets map to existing ACP allowances. A deadline
+/// has no exact equivalent. The available options are
 ///
 /// - `Refusal` carries a documented consequence — "the user prompt and
 ///   everything that comes after it won't be included in the next prompt" —
@@ -278,7 +278,9 @@ pub(super) fn usage_update(
 pub(super) fn stop_reason(bound: basis::Bound) -> StopReason {
     match bound {
         basis::Bound::TokenBudget => StopReason::MaxTokens,
-        basis::Bound::ToolBudget | basis::Bound::Deadline => StopReason::MaxTurnRequests,
+        basis::Bound::ToolBudget | basis::Bound::ModelBudget | basis::Bound::Deadline => {
+            StopReason::MaxTurnRequests
+        }
         // `Bound` is `#[non_exhaustive]`. A bound basis-acp has not been taught
         // still ended the turn, and every remaining variant is wrong in a way
         // this one is not: it is at least an allowance that ran out.
