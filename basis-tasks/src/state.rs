@@ -315,6 +315,9 @@ pub(crate) struct TaskMeta {
     /// capped ([`MAX_EVENTS_BYTES`]) long before anyone asks.
     #[serde(default)]
     pub usage: RunUsage,
+    /// Observed starts survive reattachment even when the turn is incomplete.
+    #[serde(default)]
+    pub tool_calls: usize,
     pub deadline_at_ms: Option<u64>,
     /// The agent-to-agent hop the task's work arrived at — see
     /// [`RunSpec::with_hop`](crate::RunSpec::with_hop). Absent is 0, which
@@ -363,6 +366,7 @@ impl TaskMeta {
             result_truncated: false,
             stopped_by: None,
             usage: RunUsage::default(),
+            tool_calls: 0,
             deadline_at_ms,
             hop: 0,
             created_ms: now,
@@ -385,6 +389,13 @@ impl TaskMeta {
         Self {
             continues: agent_id,
             ..self
+        }
+    }
+
+    pub(crate) fn spend(&self) -> basis::RunSpend {
+        basis::RunSpend {
+            usage: self.usage,
+            tool_calls: self.tool_calls,
         }
     }
 

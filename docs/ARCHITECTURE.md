@@ -182,6 +182,10 @@ protocol- and transport-free.
 
 ### Turn completion and observation
 
+A durable driver checkpoints observed usage and tool starts synchronously
+under its attach lock. On reattach the new run starts with the remaining task
+allowance. The capped presentation journal never participates in accounting.
+
 A prepared run accumulates reported spend across its turns. `RunSpec` limits
 the whole run. `TurnOptions` narrows a single turn. The earlier deadline wins,
 with the run clock anchored at first admission. An exhausted token allowance

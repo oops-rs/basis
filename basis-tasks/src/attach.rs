@@ -665,6 +665,7 @@ async fn run_model(
             log: Arc::clone(&events),
             ctx: ctx.clone(),
         };
+        let meter = meter::Meter::start(&run, paths, meta, cancellation.clone());
         let completed_message = work.message_id().map(str::to_owned);
         let execution = async {
             match work {
@@ -681,8 +682,8 @@ async fn run_model(
         };
         let bounded = async {
             match remaining {
-                Some(remaining) => time::timeout(remaining, execution).await.ok(),
-                None => Some(execution.await),
+                Some(remaining) => time::timeout(remaining, execution).await,
+                None => Ok(execution.await),
             }
         };
         // The host going away abandons the turn where it stands, exactly as
@@ -709,12 +710,18 @@ async fn run_model(
             biased;
             () = ctx.stopping() => {
                 cancellation.cancel();
-                return yielded(paths, meta);
+                None
             }
-            report = bounded => report,
+            report = bounded => Some(report),
             () = cancelled => unreachable!("the cancel watch never finishes"),
         };
+        if let Err(error) = meter.finish() {
+            return record_failure(paths, meta, error, None);
+        }
         let Some(report) = report else {
+            return yielded(paths, meta);
+        };
+        let Ok(report) = report else {
             cancellation.cancel();
             return record_pending(
                 paths,
@@ -731,15 +738,12 @@ async fn run_model(
             Err(_) if cancel_requested(paths) => {
                 return record_pending(paths, meta, Terminal::Cancelled, None);
             }
-            Err(error) => return record_failure(paths, meta, error.to_string(), None),
+            Err(error) => {
+                return record_failure(paths, meta, error.to_string(), error.stopped_by());
+            }
         };
-        // Banked per turn, not per attach: a task settles under one terminal
-        // record but its turns may be driven by several processes, and a
-        // crash between two of them must not un-spend what the first one did.
-        meta.usage = meta.usage.plus(report.usage);
-        meta.updated_ms = now_ms();
-        save_meta(paths, meta)?;
-
+        // The tap already persisted each charge. Adding report.usage here
+        // would count it twice, including on the resume path.
         let stopped_by = report.stopped_by;
         match report.outcome {
             // Failed as the host went away, quite possibly because it did: not
@@ -970,15 +974,13 @@ fn run_parts(
     if let Some(effort) = options.effort {
         spec = spec.with_effort(effort);
     }
-    if let Some(remaining) = remaining_deadline(meta.deadline_at_ms) {
-        spec = spec.with_deadline(remaining.max(Duration::from_millis(1)));
-    }
-    if let Some(tool_budget) = options.tool_budget {
-        spec = spec.with_tool_budget(tool_budget);
-    }
-    if let Some(token_budget) = options.token_budget {
-        spec = spec.with_token_budget(token_budget);
-    }
+    // The run subtracts this attach's charges. Subtract earlier attaches
+    // exactly once here. The absolute task deadline travels on every call.
+    spec.bounds = meta.spend().remaining(basis::Bounds {
+        deadline: None,
+        tool_budget: options.tool_budget,
+        token_budget: options.token_budget,
+    });
     // Stated on the run rather than on the workspace, so they hold whether
     // this attach mints the conversation or resumes one another task began:
     // a resume restates what its run states (`Workspace::resume`).
@@ -1121,6 +1123,7 @@ impl EventSink for FileSink {
     }
 }
 
+mod meter;
 mod resume;
 #[cfg(test)]
 mod tests;

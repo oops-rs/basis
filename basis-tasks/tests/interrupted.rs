@@ -107,7 +107,8 @@ fn answer(mut stream: TcpStream, requests: &Mutex<Vec<String>>, script: &[Reply]
     };
     let events = [
         json!({"id": id, "model": "test-model", "choices": [{"index": 0, "delta": delta}]}),
-        json!({"id": id, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}),
+        json!({"id": id, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}}),
     ];
     let body: String = events
         .iter()
@@ -197,9 +198,11 @@ fn first_life_that_dies_mid_tool_round() {
     let field = |name: &str| setup[name].as_str().unwrap().to_string();
     isolate_environment();
     let tasks = Tasks::open_at(field("data"), field("workspace")).unwrap();
-    let handle = tasks
-        .spawn(spec(&field("prompt"), &field("model")))
-        .unwrap();
+    let mut spec = spec(&field("prompt"), &field("model"));
+    if let Some(limit) = setup["tool_budget"].as_u64() {
+        spec = spec.with_tool_budget(limit as usize);
+    }
+    let handle = tasks.spawn(spec).unwrap();
     let message = setup["message"]
         .as_str()
         .map(|message| tasks.send(&handle, message).unwrap());
@@ -220,12 +223,22 @@ struct Crashed {
 /// Runs the first life against `model` until the endpoint has seen
 /// `requests` turn requests, the last of them held, then kills it.
 fn crash_after(model: &ScriptedEndpoint, message: Option<&str>, requests: usize) -> Crashed {
+    crash_with_limit(model, message, requests, None)
+}
+
+fn crash_with_limit(
+    model: &ScriptedEndpoint,
+    message: Option<&str>,
+    requests: usize,
+    tool_budget: Option<usize>,
+) -> Crashed {
     let data = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     isolate_environment();
     let setup = json!({
         "data": data.path(), "workspace": workspace.path(),
         "model": model.base_url, "prompt": "write the note", "message": message,
+        "tool_budget": tool_budget,
     });
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
@@ -301,6 +314,18 @@ async fn a_prompt_cut_off_after_its_tool_ran_is_continued_not_settled() {
         },
         "the turn is finished by the model, not settled on the cut-off turn's text"
     );
+    let spent = crashed
+        .tasks
+        .terminal(&crashed.handle)
+        .unwrap()
+        .unwrap()
+        .usage
+        .unwrap();
+    assert_eq!(
+        spent.total_tokens(),
+        20,
+        "both lives reported one response each"
+    );
     let requests = model.requests();
     assert_eq!(requests.len(), 3, "one more model call: the continuation");
     assert_eq!(
@@ -356,6 +381,61 @@ async fn a_message_cut_off_mid_tool_round_gets_its_reply_from_the_continued_turn
         1,
         "the message is not sent a second time"
     );
+}
+
+#[tokio::test]
+async fn reattachment_cannot_replenish_spent_tool_calls() {
+    let model = ScriptedEndpoint::start(vec![
+        Reply::Write {
+            path: "first.txt",
+            content: "one",
+        },
+        Reply::Hold,
+        Reply::Write {
+            path: "second.txt",
+            content: "two",
+        },
+        Reply::Text("must not run"),
+    ]);
+    let crashed = crash_with_limit(&model, None, 2, Some(1));
+    assert!(matches!(settle(&crashed).await, Terminal::Failed { .. }));
+    let record = crashed.tasks.terminal(&crashed.handle).unwrap().unwrap();
+    assert_eq!(record.stopped_by, Some(basis::Bound::ToolBudget));
+    assert_eq!(record.usage.unwrap().total_tokens(), 20);
+    assert!(crashed.workspace.path().join("first.txt").exists());
+    assert!(!crashed.workspace.path().join("second.txt").exists());
+    assert_eq!(model.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn inbox_turns_draw_from_one_task_allowance() {
+    let model = ScriptedEndpoint::start(vec![
+        Reply::Text("one"),
+        Reply::Text("two"),
+        Reply::Text("must not run"),
+    ]);
+    isolate_environment();
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let tasks = Tasks::open_at(data.path(), workspace.path()).unwrap();
+    let handle = tasks
+        .spawn(spec("question", &model.base_url).with_token_budget(15))
+        .unwrap();
+    tasks.send(&handle, "next").unwrap();
+    tasks.send(&handle, "next").unwrap();
+    let WaitOutcome::Terminal(record) = tasks
+        .wait(&handle, None, Duration::from_secs(20), None)
+        .await
+        .unwrap()
+    else {
+        panic!("task timed out")
+    };
+    assert_eq!(record.stopped_by, Some(basis::Bound::TokenBudget));
+    assert_eq!(record.usage.unwrap().total_tokens(), 20);
+    assert_eq!(model.requests().len(), 2);
+    let inbox = tasks.inbox(&handle).unwrap();
+    assert_eq!(inbox.messages[0].reply.as_ref().unwrap().result, "two");
+    assert!(inbox.messages[1].reply.is_none());
 }
 
 #[tokio::test]
