@@ -251,6 +251,8 @@ async fn declared_stdout_feeds_a_bridged_mcp_tool_in_one_model_call() {
     let mut run = workspace
         .prepare(with_tools(&["code", "echo_input", "mcp__tickets__lookup"]))
         .unwrap();
+    // The script and both child bindings belong to this live run.
+    drop(workspace);
     let seen = Arc::new(Mutex::new(Vec::new()));
     tokio::time::timeout(
         NOT_STUCK,

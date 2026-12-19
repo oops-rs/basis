@@ -551,7 +551,7 @@ async fn run_model(
         Err(error) => return record_failure(paths, meta, error, None),
     };
     let workspace = match builder.open().await {
-        Ok(workspace) => Arc::new(workspace),
+        Ok(workspace) => workspace,
         Err(error) => return record_failure(paths, meta, error.to_string(), None),
     };
     // An attach drives turns for as long as the inbox has work — the CLI's
@@ -563,11 +563,7 @@ async fn run_model(
         .watch_a2a(basis::DEFAULT_A2A_WATCH_INTERVAL)
         .inspect_err(|error| eprintln!("Warning: {error}; A2A files will not be watched"))
         .ok();
-    // The run carries the workspace through the whole turn loop below, not
-    // just the mint: the workspace's hook registration and MCP connections
-    // end when it drops, and a task's `.basis/hooks.json` must keep its say over
-    // every turn (see `PreparedRun::with_workspace`).
-    //
+    // The run owns its scope. This open also keeps the A2A watch live.
     // Three ways to open the conversation, and only the first is a *re*-open:
     // a task that has attached before picks its own agent back up, a task
     // minted with `--continue`/`--session` picks up the one it was told to
@@ -584,7 +580,7 @@ async fn run_model(
     // forced: mentra's attachment has to be in place before the first turn, and
     // this task's recorded mode cannot change while this process drives it.
     let mut run = match prepared {
-        Ok(run) => gated(run.with_workspace(workspace), meta.options.approve),
+        Ok(run) => gated(run, meta.options.approve),
         Err(error) => return record_failure(paths, meta, error.to_string(), None),
     };
     if !reattached {

@@ -36,7 +36,7 @@ use crate::{
     runtime::RetryPolicy,
     runtime::Role,
     templates::Template,
-    workspace::Workspace,
+    workspace::{RunScope, Workspace},
 };
 
 mod compact;
@@ -64,48 +64,17 @@ fn history_text(message: &mentra::Message) -> Option<(Role, String)> {
 
 /// A session and the prompt to send it. Nothing has been sent yet.
 pub struct PreparedRun {
-    // **Declaration order is drop order, and one pair depends on it:**
-    // `session` must drop before `agent_row`. The row must outlive the agent's
-    // lease, and `session` is what releases that lease — mentra ties it to the
-    // session's handle chain. Moving `agent_row` above `session` would change
-    // that silently.
-    //
-    // `workspace`'s position is free, and claiming otherwise would be worse
-    // than saying nothing: by the time it drops the session is already gone,
-    // and a `Workspace` touches no part of the agent ledger on its way out —
-    // its `hooks` hold releases an `Arc<AgentRegistry>` refcount, which
-    // mutates no entry.
+    // Fields drop in declaration order. The session releases the agent lease
+    // before its scope releases the ledger row and live registrations.
     session: Session,
     run: RunContext,
     bounds: TurnOptions,
     started: Option<SystemTime>,
     spend: Arc<Mutex<RunSpend>>,
-    /// The workspace that minted this run, when the run is what keeps it
-    /// alive ([`with_workspace`](Self::with_workspace)); `None` for a caller
-    /// that holds the workspace itself.
-    ///
-    /// Held for its `Drop`, not read: a [`Workspace`] carries its hook
-    /// registration and MCP connections, and both end the moment the last
-    /// handle to it goes.
+    /// Only sessions supplied directly by the caller lack a Basis scope.
+    scope: Option<RunScope>,
+    /// Optional access to the full workspace for hosts that want it.
     workspace: Option<Arc<Workspace>>,
-    /// This session's row on the runtime's agent ledger, held for exactly as
-    /// long as the run.
-    ///
-    /// **The row's lifetime is this run's, and it has to be.** A workspace
-    /// hands back a `PreparedRun` without attaching itself to it, so a host may
-    /// drop the workspace and keep running — and the guard that judges this
-    /// session's calls reads that ledger on every one of them. Released with
-    /// the workspace, the row would vanish under a live session and leave it
-    /// unattributable, which for a bridged name means *allowed*: one client's
-    /// session reaching another client's authenticated server
-    /// (`docs/proposals/0004`).
-    ///
-    /// `None` on the [`prepare_with_session`](super::prepare_with_session)
-    /// path, where basis minted no session and has no row to hold — the same
-    /// posture as `workspace` above, and the one the guards already describe as
-    /// unjudged.
-    #[allow(dead_code, reason = "held for its Drop")]
-    agent_row: Option<crate::runtime::agents::AgentRow>,
     /// The provider retry fallback copied from the [`Runtime`](crate::Runtime)
     /// that minted it.
     ///
@@ -172,7 +141,7 @@ impl PreparedRun {
             started: None,
             spend: Arc::default(),
             workspace: None,
-            agent_row: None,
+            scope: None,
             retry_policy: RetryPolicy::default(),
             context_snapshot: ContextSnapshot::default(),
             remote: None,
@@ -258,10 +227,8 @@ impl PreparedRun {
         header
     }
 
-    /// Hands this run the ledger row its session was recorded under, to hold
-    /// for its life. See the field.
-    pub(crate) fn with_agent_row(mut self, row: crate::runtime::agents::AgentRow) -> Self {
-        self.agent_row = Some(row);
+    pub(crate) fn with_scope(mut self, scope: RunScope) -> Self {
+        self.scope = Some(scope);
         self
     }
 
@@ -308,7 +275,8 @@ impl PreparedRun {
         // background, they are joined first, and their results reach it
         // before its answer is final. Only a session with a ledger row keeps
         // such delegations, so only one gets the strategy.
-        if let Some(row) = &self.agent_row {
+        if let Some(scope) = &self.scope {
+            let row = &scope.row;
             run_options.round_strategy = Some(Arc::new(crate::tools::spawn::JoinAtEnd::new(
                 Arc::clone(row.registry()),
                 row.agent_id(),
@@ -341,19 +309,9 @@ impl PreparedRun {
         &self.bounds
     }
 
-    /// Makes this run the keeper of the workspace that minted it.
-    ///
-    /// A `PreparedRun` owns its session but only *describes* its workspace,
-    /// and two things live exactly as long as the workspace does: its hook
-    /// registrations on the runtime, and its MCP connections. A
-    /// caller that drops the workspace at mint and drives the run afterwards
-    /// runs every turn with the workspace's hooks silently unenforced —
-    /// dropping a live registration is what deregisters it, which is correct
-    /// for a retired workspace and catastrophic for one that was
-    /// merely dropped early — and with its MCP servers torn down while the
-    /// minted roster still offers their tools. The free functions in
-    /// [`run`](mod@crate::run) attach the workspace here for exactly that
-    /// reason; a host that keeps the workspace itself needs nothing from this.
+    /// Retain an explicit workspace for later access through [`Self::workspace`].
+    /// Runs already retain their original registrations independently. This
+    /// convenience never changes the session's tools or scope.
     pub fn with_workspace(self, workspace: Arc<Workspace>) -> Self {
         Self {
             workspace: Some(workspace),
@@ -361,10 +319,9 @@ impl PreparedRun {
         }
     }
 
-    /// The workspace this run keeps alive, when it is the one keeping it.
-    ///
-    /// `None` does not mean there is no workspace — only that someone else
-    /// holds it, which is the [`Workspace::prepare`] shape.
+    /// The full workspace explicitly attached with [`Self::with_workspace`].
+    /// A run from [`Workspace::prepare`] or [`Workspace::resume`] needs no
+    /// such attachment to keep its resources available.
     pub fn workspace(&self) -> Option<&Arc<Workspace>> {
         self.workspace.as_ref()
     }

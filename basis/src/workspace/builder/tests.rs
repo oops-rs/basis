@@ -759,7 +759,7 @@ fn spellings(workspace: &Workspace) -> Vec<&Path> {
         workspace.root(),
         workspace.path(),
         workspace.agent.workspace.base_dir.as_path(),
-        workspace.declared_registration.root(),
+        workspace.registrations._declared.root(),
     ]
 }
 

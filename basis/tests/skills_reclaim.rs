@@ -207,7 +207,7 @@ fn registered(runtime: &Runtime) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_dropped_workspace_takes_its_roots_off_a_shared_runtime() {
+async fn a_shared_runtime_releases_a_root_when_the_last_run_drops() {
     let dir = tempfile::tempdir().expect("tempdir");
     skill(
         &dir.path().join(".basis/skills"),
@@ -229,11 +229,14 @@ async fn a_dropped_workspace_takes_its_roots_off_a_shared_runtime() {
         .expect("the workspace opens");
     assert_eq!(registered(&runtime), ["release"]);
 
+    let run = workspace.prepare("hold the registrations").unwrap();
     drop(workspace);
+    assert_eq!(registered(&runtime), ["release"]);
+    drop(run);
 
     assert!(
         registered(&runtime).is_empty(),
-        "the root goes with the workspace that registered it"
+        "the root goes with the final holder of its registration"
     );
 }
 

@@ -24,19 +24,19 @@ mod sink;
 mod turn;
 mod usage;
 
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::path::{Path, PathBuf};
 
 use mentra::Session;
+
+#[cfg(doc)]
+use crate::WorkspaceBuilder;
 
 use crate::{
     approval::{AllowAll, Approver},
     context::{ContextConfig, WorkspaceContext},
     event::RunOutcome,
     templates::TemplatesConfig,
-    workspace::{DEFAULT_SESSION_NAME, RunSpec, Workspace, WorkspaceBuilder, load_templates},
+    workspace::{DEFAULT_SESSION_NAME, RunSpec, Workspace, load_templates},
 };
 
 pub use bounds::Bounds;
@@ -339,8 +339,8 @@ pub use crate::error::RunError;
 /// [`RunOutcome::Error`] on an otherwise complete stream, because by then the
 /// events already emitted are worth keeping.
 ///
-/// The session is dropped when this returns, and so is the workspace opened to
-/// hold it. For a conversation, open the [`Workspace`] yourself and keep the
+/// The session keeps its registrations until this returns. For a conversation,
+/// open the [`Workspace`] yourself and keep the
 /// run it mints — [`send_with_options`](PreparedRun::send_with_options) is what
 /// makes it one; for many
 /// conversations, keep the workspace. Anything beyond a path and a prompt —
@@ -372,33 +372,8 @@ pub async fn run_with_approver<S: EventSink, A: Approver>(
         return Err(RunError::EmptyPrompt);
     }
 
-    let mut run = mint_carrying_workspace(Workspace::builder(workspace.into()), |workspace| {
-        workspace.prepare(prompt)
-    })
-    .await?;
-
+    let mut run = Workspace::open(workspace).await?.prepare(prompt)?;
     run.execute_with_approver(sink, approver).await
-}
-
-/// Opens the builder and mints one run that carries the workspace.
-///
-/// The one resolution path for every free function above, and the load-bearing
-/// half is the carry: these functions hand back a [`PreparedRun`] and nothing
-/// else, so the run must be what keeps the workspace alive until the run ends
-/// — the module's own promise. A workspace dropped when this returns would
-/// take its hook registrations and MCP connections with it *before the first
-/// turn is driven*: dropping a live hook registration is what deregisters it,
-/// so every `.basis/hooks.json` hook would be silently bypassed, and the
-/// minted roster would offer `mcp__*` tools whose servers were already torn
-/// down. See [`PreparedRun::with_workspace`].
-async fn mint_carrying_workspace(
-    builder: WorkspaceBuilder,
-    mint: impl FnOnce(&Workspace) -> Result<PreparedRun, RunError>,
-) -> Result<PreparedRun, RunError> {
-    let workspace = Arc::new(builder.open().await?);
-    let prepared = mint(&workspace)?;
-
-    Ok(prepared.with_workspace(workspace))
 }
 
 /// Prepares a run against a session the caller already built, so a host with

@@ -40,10 +40,8 @@
 //! # }
 //! ```
 //!
-//! The free functions in [`crate::run`](mod@crate::run) — `run`, `prepare`,
-//! `resume` and the rest — are thin wrappers that open a workspace, mint one
-//! run from it, and drop the workspace when the run ends. There is one
-//! resolution path, and this is it.
+//! [`crate::run()`] and [`crate::run_with_approver`] open a workspace and
+//! prepare one run. The run keeps its registrations through completion.
 
 #[cfg(feature = "a2a")]
 mod a2a;
@@ -87,20 +85,39 @@ use crate::{
     memory::Memory,
     run::BindingSource,
     run::{Effort, LoadedSkill, PreparedRun, RunContext},
-    runtime::{HookChainHold, Runtime, SessionScope, agents::AgentTools},
+    runtime::{
+        HookChainHold, Runtime, SessionScope,
+        agents::{AgentRow, AgentTools},
+    },
     skills::SkillRoots,
     templates::Template,
     tools::{SpawnTool, declared::DeclaredTools, host::WorkspaceHostTools},
 };
 
-/// One workspace, resolved: the runtime it borrows, the model, and everything
-/// discovered on disk, ready to mint runs from.
+/// One set of registrations per open, shared by the workspace and its runs.
+/// Each registration already holds the runtime it needs for cleanup.
+struct Registrations {
+    skills: SkillRoots,
+    _declared: DeclaredTools,
+    _native: WorkspaceHostTools,
+    _hooks: HookChainHold,
+    #[cfg(feature = "mcp")]
+    _mcp: McpConnections,
+}
+
+/// A minted session's own ledger entry and the resources it uses. The row
+/// is unique to the run. Sibling runs share only the registrations.
+pub(crate) struct RunScope {
+    pub(crate) row: AgentRow,
+    _registrations: Arc<Registrations>,
+}
+
+/// One workspace, resolved and ready to mint runs.
 ///
-/// Held by reference by every run it mints, so a host keeps one per repository
-/// for as long as it wants to send prompts at it. Dropping it does not end the
-/// runs already minted — a [`PreparedRun`] owns its session — but the MCP
-/// connections go with it, and so does the runtime when this held the last
-/// `Arc`.
+/// Every prepared or resumed run keeps this open's tool registrations,
+/// hooks, skills and MCP connections alive. A host can return the run
+/// across a scope boundary and drop the workspace immediately. Registrations
+/// are released after the last run and the workspace have both gone.
 ///
 /// `Send` and `Sync`: the runtime is shared through `Arc`s and creates
 /// sessions from `&self`, so concurrent minting from one workspace needs no
@@ -172,10 +189,7 @@ pub struct Workspace {
     memories: Vec<Memory>,
     /// Built once from the context, cloned per run: none of its inputs vary.
     agent: AgentConfig,
-    /// The skills roots this open put on the runtime, held for as long as this
-    /// workspace is: their paths are what a run reports, and the hold is what
-    /// takes them back off a shared runtime on drop.
-    skills_registration: SkillRoots,
+    registrations: Arc<Registrations>,
     skills: Vec<LoadedSkill>,
     templates_dirs: Vec<PathBuf>,
     templates: Vec<Template>,
@@ -183,35 +197,7 @@ pub struct Workspace {
     mcp_servers: Vec<String>,
     declared_tool_files: Vec<ContextFile>,
     declared_tools: Vec<String>,
-    /// Keeps this workspace's declared tools claimed on the runtime's single
-    /// registry and registered for its own audience; releases both on drop.
-    #[allow(dead_code, reason = "held for its Drop")]
-    declared_registration: DeclaredTools,
-    /// The native tools the host supplied for this workspace, by name, in the
-    /// order it supplied them.
     host_tools: Vec<String>,
-    /// Keeps those tools claimed on that same ledger and registered for that
-    /// same audience; releases both on drop.
-    #[allow(dead_code, reason = "held for its Drop")]
-    host_tool_registration: WorkspaceHostTools,
-    /// This workspace's share of the interception chain live for its tool
-    /// audience. Dropping it is what stops a dropped workspace being consulted
-    /// — and, when it was the last holder, what takes the chain off the
-    /// runtime.
-    ///
-    /// One hold for both seams: mentra 0.26 takes a chain as
-    /// `ExecutionHookParticipant`s and hands back one registration whose
-    /// snapshot is retained across a whole call, so a workspace cannot be
-    /// consulted before a tool and gone after it. And a *share* rather than
-    /// the registration itself, because one directory is one audience and a
-    /// second live open of this root joins this chain rather than adding a
-    /// second one behind the same audience
-    /// ([`Runtime::register_hook_chain`](crate::runtime::Runtime::register_hook_chain)).
-    #[allow(dead_code, reason = "held for its Drop")]
-    hooks: HookChainHold,
-    #[cfg(feature = "mcp")]
-    #[allow(dead_code, reason = "held for its Drop")]
-    mcp_connections: McpConnections,
     /// What this open knows about its remote agents — where it looked, and
     /// the live set every agent it mints or resumes holds (ADR-0029 §3,
     /// ADR-0031). Present even when nothing is configured, so an agent added
@@ -312,11 +298,7 @@ impl Workspace {
             apply_effort(&mut session, spec.effort.or(self.effort))?;
         }
 
-        let run = self
-            .minted(session, spec, model_id, context_snapshot)
-            .with_agent_row(row);
-        let run = run.with_remote_spawn(remote_spawn);
-        Ok(run)
+        Ok(self.minted(session, spec, model_id, context_snapshot, row, remote_spawn))
     }
 
     /// Picks up a conversation a previous process left behind.
@@ -429,11 +411,7 @@ impl Workspace {
         // the resume loaded, which is exactly the one this run will send.
         let context_snapshot = session.config().system.clone();
 
-        let run = self
-            .minted(session, spec, model, context_snapshot)
-            .with_agent_row(row);
-        let run = run.with_remote_spawn(remote_spawn);
-        Ok(run)
+        Ok(self.minted(session, spec, model, context_snapshot, row, remote_spawn))
     }
 
     /// A cheap stand-in for everything in this workspace a run could see.
@@ -824,6 +802,8 @@ impl Workspace {
         spec: RunSpec,
         model: String,
         context_snapshot: Option<String>,
+        row: AgentRow,
+        remote_spawn: SpawnTool,
     ) -> PreparedRun {
         let bounds = spec.turn_options();
 
@@ -835,13 +815,18 @@ impl Workspace {
                 provider: self.provider.clone(),
                 model,
                 context: self.context.clone(),
-                skills_dirs: self.skills_registration.dirs().to_vec(),
+                skills_dirs: self.registrations.skills.dirs().to_vec(),
                 skills: self.skills.clone(),
                 templates_dirs: self.templates_dirs.clone(),
                 templates: self.templates.clone(),
                 remote_agents: self.remote_agents(),
             },
         )
+        .with_scope(RunScope {
+            row,
+            _registrations: Arc::clone(&self.registrations),
+        })
+        .with_remote_spawn(remote_spawn)
         .with_bounds(bounds)
         // The runtime's answer to how patiently a failing provider is waited
         // out, for the same reason and in the same place: it describes the

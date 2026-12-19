@@ -13,7 +13,7 @@
 //!   ([`Runtime::claim_mcp_server`]), and a name another workspace holds comes
 //!   back suffixed — the effective name is what tools are bridged under and
 //!   what [`Workspace::mcp_servers`](crate::Workspace::mcp_servers) reports;
-//! - a workspace's bridged tools come off the registry when it drops, together
+//! - bridged tools are released after the workspace and its runs drop, together
 //!   with the claim, so the registry no longer grows by one server's worth of
 //!   entries per open;
 //! - what each connection actually bridged is recorded beside the claim

@@ -897,9 +897,9 @@ mod declared_roster {
         // process does, and here it needs the first run to have let go.
         drop(first);
 
-        workspace
-            .resume(&agent_id, "again")
-            .expect("resumes")
+        let mut resumed = workspace.resume(&agent_id, "again").expect("resumes");
+        drop(workspace);
+        resumed
             .execute_with_approver(CollectingSink::default(), AllowAll)
             .await
             .expect("completes");
@@ -1067,6 +1067,64 @@ mod host_roster {
             .await
             .expect("the refused set claimed nothing, so the name is free");
         assert_eq!(workspace.host_tools(), ["host_ask"]);
+    }
+
+    #[tokio::test]
+    async fn runs_retain_native_registrations_until_the_last_run_drops() {
+        let endpoint = ScriptedEndpoint::start(vec![
+            Reply::ToolCall {
+                name: "host_ask".into(),
+                arguments: "{}".into(),
+            },
+            Reply::Text,
+            Reply::ToolCall {
+                name: "host_ask".into(),
+                arguments: "{}".into(),
+            },
+            Reply::Text,
+        ]);
+        let runtime = shared_runtime(&endpoint);
+        let dir = workspace_dir();
+        let (tool, calls) = HostTool::counted("host_ask");
+        let opened = Arc::new(
+            pinned(dir.path(), runtime.clone())
+                .with_tool(tool)
+                .open()
+                .await
+                .unwrap(),
+        );
+        let weak = Arc::downgrade(&opened);
+        let mut first = opened.prepare("one").unwrap();
+        let mut last = opened.prepare("two").unwrap();
+        drop(opened);
+        assert!(
+            weak.upgrade().is_none(),
+            "no need to retain the whole workspace"
+        );
+        assert!(first.workspace().is_none());
+        first
+            .execute_with_approver(basis::NullSink, AllowAll)
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        drop(first);
+        assert!(matches!(
+            pinned(dir.path(), runtime.clone())
+                .with_tool(HostTool::named("host_ask"))
+                .open()
+                .await,
+            Err(basis::RunError::WorkspaceHostToolNameTaken { .. })
+        ));
+        last.execute_with_approver(basis::NullSink, AllowAll)
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        drop(last);
+        pinned(dir.path(), runtime)
+            .with_tool(HostTool::named("host_ask"))
+            .open()
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -1457,9 +1515,9 @@ async fn a_workspaces_hooks_guard_its_runs_on_a_shared_runtime() {
         .expect("opens");
     let second = pinned(free.path(), runtime).open().await.expect("opens");
 
-    first
-        .prepare("write a file")
-        .expect("mints")
+    let mut guarded_run = first.prepare("write a file").expect("mints");
+    drop(first);
+    guarded_run
         .execute_with_approver(CollectingSink::default(), AllowAll)
         .await
         .expect("the guarded run completes — a denial is an answer, not an error");

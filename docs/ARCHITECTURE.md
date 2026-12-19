@@ -74,7 +74,7 @@ hot-reloadable extensions. Two pi decisions independently validate ours:
 | Strict private-runtime reuse | Repeatable registered-provider recipe, discovery-off/fresh-only/resolved-model/exact-roster workspace, explicit per-generation host-tool bind, consuming async rebuild ✅ | built |
 | Builtin tools (files, shell, background exec, tasks) | Mentra builtins, with the roster basis's: `read`, `ls`, `grep`, `glob`, `write`, `edit` (mentra's split file tools, `RuntimeBuilder::with_file_tools`), `compact`, `load_skill`, and `spawn` for commands and delegation. `shell`, `background_run`, `check_background`, `task`, `task_*`, `team_*`, `idle` and — since D2 switched mentra's memory engine off — `memory_pin`/`memory_forget`/`memory_search` are registered but not offered ✅ | mentra + built |
 | Context files (AGENTS.md) | Loader: workspace + global, parent-dir walk; `CLAUDE.md` per directory where there is no `AGENTS.md` | build |
-| Skills (on-demand) | SKILL.md discovery, description-first loading, four roots — `.basis/skills` and `.agents/skills` in the workspace, `skills/` in the global config dir and `~/.agents/skills`; each root registered at open and handed back when the workspace drops, so a shared runtime holds only the skills of the repositories still open ✅ | build |
+| Skills (on-demand) | SKILL.md discovery, description-first loading, four roots — `.basis/skills` and `.agents/skills` in the workspace, `skills/` in the global config dir and `~/.agents/skills`; each root registered at open and released with the last workspace or run using it ✅ | build |
 | Prompt templates (/commands) | Markdown templates with args, exposed over ACP as commands ✅ | built |
 | Extensions (custom tools, event interception) | MCP servers + typed/file-declared subprocess tools + runtime- and workspace-scoped native tools + interception with two bindings — in-process `Interceptor`, subprocess hooks — before a call (allow/deny/modify) and after it (keep/replace) (§3) ✅ | built |
 | Packages (shareable bundles) | Directory convention over skills/templates/hooks/MCP — defer | later |
@@ -190,6 +190,12 @@ repairs the receipt. A saved receipt is replayable without a provider.
 The driver publishes `run_finished` after recording the decision. The final
 empty-inbox check and closure to new messages share the sender's lock.
 Older active tasks use their previous recovery policy until first admission.
+
+A prepared or resumed run owns its session ledger row and shares its open's
+registrations for hooks, tools, MCP and skills. These survive the workspace
+object and are released when their last owner drops. The A2A watch stays
+scoped to the workspace. `with_workspace` provides optional access to the
+full open (ADR-0054).
 
 A durable driver checkpoints observed usage and tool starts synchronously
 under its attach lock. On reattach the new run starts with the remaining task
@@ -559,9 +565,9 @@ flowchart LR
   connections — is settled by `Workspace::open`, and `prepare` mints
   a run from it *synchronously*, because nothing is left to await. A twenty-way fan-out
   therefore reads `AGENTS.md` once. What a run carries of its own is the honestly per-run
-  half: the prompt, the session name, the effort, and the bounds. The free functions
-  (`run`, `prepare`, `resume`) are wrappers that open a workspace, mint one run, and drop
-  it — one resolution path, not two.
+  half including the prompt, the session name, the effort and the bounds.
+  `run` and `run_with_approver` open a workspace and prepare a single run
+  through that same path.
 - **A runtime is the process, and workspaces borrow it** (ADR-0018). The half of an open
   that was never about the repository — mentra's runtime, the provider and its credential,
   the model *policy*, where history is kept, the host's interceptors, the command

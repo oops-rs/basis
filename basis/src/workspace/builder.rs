@@ -51,7 +51,7 @@ use crate::{
     },
 };
 
-use super::{Workspace, lifecycle::MintPosture, roster::ToolRoster};
+use super::{Registrations, Workspace, lifecycle::MintPosture, roster::ToolRoster};
 
 /// How a workspace is opened.
 ///
@@ -534,9 +534,8 @@ impl WorkspaceBuilder {
     /// A declared tool is a command the workspace offers the *model* as a tool,
     /// with a JSON schema for its input; see [`crate::tools::declared`] for the
     /// manifest and for what a failing one tells the model. The tools are
-    /// registered on the runtime this workspace borrows and deregistered — as
-    /// far as mentra's registry allows — when the workspace drops, so a
-    /// repository's tools never reach another repository's runs. Typed
+    /// registered for the workspace's audience while this open or any run
+    /// minted from it is alive. Typed
     /// [`ToolsConfig::supplied`](crate::tools::declared::ToolsConfig::supplied)
     /// entries outrank workspace and global files and remain active when file
     /// discovery is disabled.
@@ -573,6 +572,9 @@ impl WorkspaceBuilder {
     /// `dyn ExecutableTool` values cannot be compared, so the second is
     /// refused rather than silently served the first's closure. Nothing is
     /// registered when any name in the set is refused.
+    ///
+    /// A live run retains this registration even if its workspace is
+    /// dropped. Reusing the name requires dropping those runs as well.
     ///
     /// **A host tool's `Drop` must not block.** Its registration is released
     /// while basis holds the lock over the runtime's tool-name ledger, so a
@@ -678,13 +680,10 @@ impl WorkspaceBuilder {
     ///
     /// Skills are registered on the runtime's single registry, so a skill one
     /// workspace registers is loadable by another's runs for as long as both
-    /// are open — an accepted consequence of sharing, and what
-    /// [`Workspace::skills`] therefore reports. It ends with the workspace: the
-    /// roots this open registered come off the runtime when the [`Workspace`]
-    /// drops, so a sibling that outlives it stops being able to reach its
-    /// skills, and a root two workspaces both registered — the user's global
-    /// ones, on any host that opens more than one repository — stays until the
-    /// last of them goes. MCP tools live on the same single registry but do
+    /// have live registrations. Dropping a workspace releases its hold.
+    /// Its prepared and resumed runs retain the same roots until they too
+    /// are dropped. A shared root stays registered through the last hold.
+    /// MCP tools live on the same single registry but do
     /// **not** travel even while both are open: every roster minted here hides
     /// the `mcp__*` tools of servers this workspace does not own, and every
     /// call of one is refused by this workspace's own interception chain
@@ -1043,7 +1042,14 @@ impl WorkspaceBuilder {
             config,
             context,
             memories,
-            skills_registration,
+            registrations: Arc::new(Registrations {
+                skills: skills_registration,
+                _declared: declared_tools,
+                _native: host_tools,
+                _hooks: hooks,
+                #[cfg(feature = "mcp")]
+                _mcp: mcp_connections,
+            }),
             skills,
             templates_dirs,
             templates,
@@ -1051,12 +1057,7 @@ impl WorkspaceBuilder {
             mcp_servers,
             declared_tool_files: sourced(&declared_sources),
             declared_tools: declared_tool_names,
-            declared_registration: declared_tools,
             host_tools: host_tool_names,
-            host_tool_registration: host_tools,
-            hooks,
-            #[cfg(feature = "mcp")]
-            mcp_connections,
             #[cfg(feature = "a2a")]
             a2a,
             remote,
