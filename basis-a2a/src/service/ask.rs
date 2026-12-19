@@ -65,6 +65,18 @@ pub(crate) struct Questions {
     asked: watch::Sender<Option<Asked>>,
 }
 
+/// Closing the turn can drop the approval future before it receives an answer.
+struct OpenQuestion<'a> {
+    questions: &'a Questions,
+    id: &'a str,
+}
+
+impl Drop for OpenQuestion<'_> {
+    fn drop(&mut self) {
+        self.questions.close(self.id);
+    }
+}
+
 /// The open question, and whether questions are still being taken — one
 /// lock, so a question cannot open after a cancel has looked for it.
 #[derive(Default)]
@@ -140,7 +152,11 @@ impl Questions {
             tool: request.tool_name.clone(),
             preview: preview(request),
         }));
-        let answer = match tokio::time::timeout(deadline, &mut receiver).await {
+        let _open = OpenQuestion {
+            questions: self,
+            id: &call_id,
+        };
+        match tokio::time::timeout(deadline, &mut receiver).await {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) => ApprovalAnswer::new(ApprovalDecision::Deny)
                 .because("the question was withdrawn before the caller answered it"),
@@ -156,9 +172,7 @@ impl Questions {
                     ))
                 })
             }
-        };
-        self.close(&call_id);
-        answer
+        }
     }
 
     /// Answers the open question, when `call_id` is the one it was asked

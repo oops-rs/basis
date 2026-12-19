@@ -59,6 +59,22 @@ async fn an_answer_for_the_open_call_unparks_it_and_another_is_refused() {
 }
 
 #[tokio::test]
+async fn dropping_the_approval_future_withdraws_the_question() {
+    let questions = Arc::new(Questions::new());
+    let task = questions.clone();
+    let asking =
+        tokio::spawn(async move { task.ask(&request("write"), Duration::from_secs(30)).await });
+    let asked = open_question(&questions).await;
+    asking.abort();
+    assert!(asking.await.unwrap_err().is_cancelled());
+    assert!(questions.asked().is_none());
+    assert!(matches!(
+        questions.answer(&asked.call_id, true),
+        Err(Unanswered::NotAsking)
+    ));
+}
+
+#[tokio::test]
 async fn the_deadline_answers_deny() {
     let questions = Questions::new();
     let answer = questions

@@ -155,12 +155,13 @@ pub use mcp::{
 pub use memory::{MemoryConfig, WorkspaceMemoryRoot};
 pub use run::{
     AgentEvent, AgentEventTapGuard, Bound, Bounds, CancellationToken, CollectingSink, Compacted,
-    ContentBlock, Effort, EventFanIn, EventSink, FnSink, MergedEvents, ModelInfo, NullSink,
-    OutputAttempt, OutputAttemptReport, OutputDecision, OutputFailure, OutputReport,
-    OutputReservation, OutputSpec, PreparedRun, PromptPart, ReasoningChange, ReasoningOptions,
-    ReasoningSummary, RoundAdjustment, RoundBoundary, RoundContext, RoundDecision, RoundStrategy,
-    RoundToolResult, RunContext, RunFailure, RunFailureCategory, RunLocals, RunReport, RunUsage,
-    TaggedEvent, TaggedSink, TurnOptions, run, run_with_approver,
+    ContentBlock, Effort, EventDelivery, EventFanIn, EventSink, EventWriteFailure, FnSink,
+    MergedEvents, ModelInfo, NullSink, OutputAttempt, OutputAttemptReport, OutputDecision,
+    OutputFailure, OutputReport, OutputReservation, OutputSpec, PreparedRun, PromptPart,
+    ReasoningChange, ReasoningOptions, ReasoningSummary, RoundAdjustment, RoundBoundary,
+    RoundContext, RoundDecision, RoundStrategy, RoundToolResult, RunContext, RunFailure,
+    RunFailureCategory, RunLocals, RunReport, RunUsage, TaggedEvent, TaggedSink, TurnOptions, run,
+    run_with_approver,
 };
 pub use runtime::{Runtime, RuntimeBuilder, ToolResultPolicy};
 pub use shell::ShellAccess;

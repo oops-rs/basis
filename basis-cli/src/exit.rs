@@ -59,6 +59,7 @@ mod tests {
             failure: None,
             stopped_by,
             usage: basis::RunUsage::default(),
+            delivery: Default::default(),
             sink: (),
         }
     }

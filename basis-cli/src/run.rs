@@ -104,6 +104,14 @@ pub(crate) async fn execute_run(args: RunArgs) -> Result<ExitCode, String> {
     // session" answer into `PermissionRuleScope::Process` (mentra#53), a rung
     // owned by this run's own live session and never written to the store.
     // The process exiting is what ends it; nothing here has to.
+    // JSONL is the requested artifact on this route. A failed delivery
+    // matters to the CLI even when the model completed successfully.
+    if let Some(failure) = &report.delivery.failure {
+        return Err(format!(
+            "turn ended with {} but {failure}",
+            report.outcome.type_tag()
+        ));
+    }
     Ok(ExitCode::from(exit_code(&report)))
 }
 

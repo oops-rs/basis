@@ -646,7 +646,7 @@ impl PreparedRun {
         // closing, so a sender clone held elsewhere in the runtime cannot
         // strand the task.
         let _ = done.send(());
-        let mut sink = forwarder.await?;
+        let mut forwarded = forwarder.await?;
 
         let (final_message, outcome, stopped_by) = match ended {
             Ended::Answered(final_message) => {
@@ -681,11 +681,11 @@ impl PreparedRun {
         // Stated even when every counter is zero: this producer *did* report,
         // and "the provider said nothing" is a fact worth being able to read
         // off the line rather than infer from its absence.
-        sink.emit(Event::RunFinished {
+        forwarded.emit(Event::RunFinished {
             outcome: outcome.clone(),
             stopped_by,
             usage: Some(usage),
-        })?;
+        });
 
         Ok(RunReport {
             session_id,
@@ -696,7 +696,8 @@ impl PreparedRun {
             failure: None,
             stopped_by,
             usage,
-            sink,
+            delivery: forwarded.delivery,
+            sink: forwarded.sink,
         })
     }
 }
@@ -718,5 +719,5 @@ impl From<Vec<PromptPart>> for TurnInput {
 struct Turn<S> {
     session_id: String,
     done: oneshot::Sender<()>,
-    forwarder: tokio::task::JoinHandle<S>,
+    forwarder: tokio::task::JoinHandle<forward::Forwarded<S>>,
 }

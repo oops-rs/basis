@@ -49,7 +49,8 @@ pub use prepared::{
     AgentEventTapGuard, Compacted, LoadedSkill, PreparedRun, PromptPart, RunContext,
 };
 pub use sink::{
-    CollectingSink, EventFanIn, EventSink, FnSink, MergedEvents, NullSink, TaggedEvent, TaggedSink,
+    CollectingSink, EventDelivery, EventFanIn, EventSink, EventWriteFailure, FnSink, MergedEvents,
+    NullSink, TaggedEvent, TaggedSink,
 };
 pub use turn::TurnOptions;
 pub use usage::RunUsage;
@@ -290,10 +291,14 @@ pub struct RunReport<S> {
     /// What the run reported spending. Present whether it succeeded or not: a
     /// turn that failed on its fourth round still spent the first three.
     pub usage: RunUsage,
+    /// Whether the observer missed events, even if execution succeeded.
+    pub delivery: EventDelivery,
     pub sink: S,
 }
 
 impl<S> RunReport<S> {
+    /// Whether execution produced the requested answer. Check [`Self::delivery`]
+    /// independently when delivery to the observer is required.
     pub fn succeeded(&self) -> bool {
         matches!(self.outcome, RunOutcome::Ok)
     }

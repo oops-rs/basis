@@ -222,7 +222,7 @@ pub struct OutputFailure<S> {
     /// Everything the turn reported before it came up empty, sink included.
     ///
     /// `None` only when there was no turn to report on — an empty prompt, an
-    /// option set that cannot be drawn, a sink that refused a write, a
+    /// option set that cannot be drawn, a sink that refused the header, a
     /// forwarding task that did not come back. Every failure *of the turn
     /// itself* carries its report.
     pub report: Option<RunReport<S>>,

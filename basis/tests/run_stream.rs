@@ -108,6 +108,52 @@ async fn a_run_streams_deltas_between_the_bookends() {
 }
 
 #[tokio::test]
+async fn only_a_rejected_header_prevents_execution() {
+    for fail_at in ["run_started", "assistant_delta", "run_finished"] {
+        let dir = workspace_with_context("rules");
+        let model = mock(&["complete"]);
+        let session = model
+            .runtime()
+            .create_session("test", model.model())
+            .unwrap();
+        let mut run = prepare_with_session(
+            session,
+            dir.path(),
+            "go",
+            &context(),
+            "openai",
+            "mock-model",
+        )
+        .unwrap();
+        let mut rejected = false;
+        let sink = basis::FnSink::new(move |event: Event| {
+            assert!(
+                !rejected,
+                "the first failure must mute even the closing event"
+            );
+            rejected = event.type_tag() == fail_at;
+            if rejected {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            Ok(())
+        });
+        let result = run.execute_with_approver(sink, AllowAll).await;
+        if fail_at == "run_started" {
+            assert!(matches!(result, Err(basis::RunError::Sink(_))));
+            assert!(run.history().is_empty());
+        } else {
+            let report = result.expect("a model turn ran");
+            assert_eq!(report.final_message.as_deref(), Some("complete"));
+            assert!(report.succeeded());
+            let failed = report.delivery.failure.expect("write failed");
+            assert_eq!(failed.event, fail_at);
+            assert_eq!(failed.source.kind(), std::io::ErrorKind::BrokenPipe);
+            assert_eq!(report.delivery.lagged, 0);
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_header_reports_the_context_that_was_loaded() {
     let workspace = workspace_with_context("Prefer small diffs.");
     let mock = mock(&["ok"]);

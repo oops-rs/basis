@@ -434,10 +434,15 @@ async fn a_broken_sink_stops_the_narration_and_not_the_turn() {
         .await
         .expect("a dead reader must not hang the run");
 
-    assert!(
-        matches!(result, Err(basis::RunError::Sink(_))),
-        "the broken pipe is still reported"
-    );
+    let report = result.expect("the turn ran");
+    assert!(report.succeeded());
+    assert_eq!(report.final_message.as_deref(), Some("done"));
+    let failure = report
+        .delivery
+        .failure
+        .expect("the broken pipe is reported");
+    assert_eq!(failure.source.kind(), std::io::ErrorKind::BrokenPipe);
+    assert_ne!(failure.event, "run_finished");
     assert!(
         workspace.path().join("made.txt").exists(),
         "and the approved write happened anyway"

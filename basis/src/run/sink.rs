@@ -16,15 +16,30 @@ use crate::event::{Event, JsonlWriter};
 
 pub use fan_in::{EventFanIn, MergedEvents, TaggedEvent, TaggedSink};
 
+/// Delivery of a turn's event stream, independent of its execution outcome.
+#[derive(Debug, Default)]
+pub struct EventDelivery {
+    /// Number of session events skipped by the upstream broadcast receiver.
+    pub lagged: u64,
+    /// The first failed write after the header was accepted.
+    pub failure: Option<EventWriteFailure>,
+}
+
+/// An event the observer could not receive. The operation may already have run.
+#[derive(Debug, thiserror::Error)]
+#[error("failed to deliver {event}: {source}")]
+pub struct EventWriteFailure {
+    /// Stable wire name, without retaining the event's payload.
+    pub event: &'static str,
+    #[source]
+    pub source: std::io::Error,
+}
+
 /// A destination for run events.
 ///
-/// Emission happens on a background task, so a sink must be `Send`. Returning
-/// an error stops emission for the rest of the run — a client that has gone
-/// away should not cost the run a full transcript of failed writes.
-///
-/// The run itself carries on. That task is also the one answering approval
-/// requests, and mentra blocks the turn until one is answered, so giving up on
-/// it would turn a broken pipe into a hung agent.
+/// Rejecting the header prevents the turn from starting. After admission a
+/// failed write mutes the sink for this turn, including the closing event.
+/// Execution and approvals continue. See [`RunReport::delivery`](crate::RunReport::delivery).
 pub trait EventSink: Send + 'static {
     fn emit(&mut self, event: Event) -> std::io::Result<()>;
 }

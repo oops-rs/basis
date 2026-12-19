@@ -20,107 +20,98 @@ use tokio::sync::{
 use crate::{
     approval::{ApprovalAnswer, ApprovalDecision, ApprovalRequest, Approver},
     event::{Event, NoticeSeverity},
-    run::EventSink,
+    run::{EventDelivery, EventSink, EventWriteFailure},
 };
 
-/// Drains the session's event stream into the sink until the turn is done,
-/// then drains whatever is still queued and hands the sink back.
-///
-/// This task also answers permission requests, and mentra blocks the turn until
-/// one is answered — so it runs to the end of the turn even when the sink stops
-/// accepting events. A forwarder that returned on the first failed write would
-/// hang the next consequential call rather than merely stop narrating it, which
-/// is what `basis spawn --json | head` would do to every run.
+/// One writer owns failure state from the first forwarded event through
+/// RunFinished. Muting it leaves the approval path intact.
+pub(super) struct Forwarded<S> {
+    pub(super) sink: S,
+    pub(super) delivery: EventDelivery,
+}
+
+impl<S: EventSink> Forwarded<S> {
+    pub(super) fn emit(&mut self, event: Event) {
+        if self.delivery.failure.is_none() {
+            let name = event.type_tag();
+            if let Err(source) = self.sink.emit(event) {
+                self.delivery.failure = Some(EventWriteFailure {
+                    event: name,
+                    source,
+                });
+            }
+        }
+    }
+
+    fn present(&mut self, event: &SessionEvent) {
+        if self.delivery.failure.is_none()
+            && let Some(mapped) = Event::from_session_event(event)
+        {
+            self.emit(mapped);
+        }
+    }
+
+    fn lag(&mut self, dropped: u64) {
+        self.delivery.lagged = self.delivery.lagged.saturating_add(dropped);
+        self.emit(lag_notice(dropped));
+    }
+}
+
+/// An approval is live only while Mentra is driving this turn. Once the
+/// driver finishes, drain the stream without opening or awaiting questions.
+/// Dropping the driver closes the signal and abandons this subscription.
 pub(super) async fn forward_events<S: EventSink, A: Approver>(
     mut receiver: SessionEventReceiver,
-    mut sink: S,
-    done: oneshot::Receiver<()>,
+    sink: S,
+    mut done: oneshot::Receiver<()>,
     mut approver: A,
     permissions: SessionPermissionHandle,
-) -> S {
-    tokio::pin!(done);
-    // Cleared by the first failed write, and never set again: a sink that
-    // refused one event is not asked to take the rest.
-    let mut writing = true;
-    loop {
-        tokio::select! {
-            // Biased so queued events always win over the shutdown signal:
-            // the turn finishing must not truncate the stream.
+) -> Forwarded<S> {
+    let mut output = Forwarded {
+        sink,
+        delivery: EventDelivery::default(),
+    };
+    let completed = loop {
+        let received = tokio::select! {
             biased;
-
-            received = receiver.recv() => {
-                match received {
-                    Ok(event) => {
-                        writing = handle(&event, &mut sink, &mut approver, &permissions, writing)
-                            .await;
+            result = &mut done => break result,
+            received = receiver.recv() => received,
+        };
+        match received {
+            Ok(event) => {
+                if !matches!(event, SessionEvent::PermissionRequested { .. }) {
+                    output.present(&event);
+                    continue;
+                }
+                let notice = tokio::select! {
+                    biased;
+                    result = &mut done => {
+                        if result.is_ok() {
+                            output.present(&event);
+                        }
+                        break result;
                     }
-                    // Lagging is recoverable — the receiver keeps working, it
-                    // just skipped ahead. Say so and carry on. The lossless
-                    // usage observer is independent of this presentation path.
-                    Err(RecvError::Lagged(dropped)) => {
-                        writing = writing && emit(&mut sink, lag_notice(dropped));
-                    }
-                    // A closed channel means the session is gone; nothing more
-                    // can arrive, so stop without waiting for the signal.
-                    Err(RecvError::Closed) => return sink,
+                    notice = resolve_if_permission(&event, &mut approver, &permissions) => notice,
+                };
+                output.present(&event);
+                if let Some(notice) = notice {
+                    output.emit(notice);
                 }
             }
-            _ = &mut done => {
-                drain(
-                    &mut receiver,
-                    &mut sink,
-                    &mut approver,
-                    &permissions,
-                    writing,
-                )
-                .await;
-                return sink;
+            Err(RecvError::Lagged(dropped)) => output.lag(dropped),
+            Err(RecvError::Closed) => return output,
+        }
+    };
+    if completed.is_ok() {
+        loop {
+            match receiver.try_recv() {
+                Ok(event) => output.present(&event),
+                Err(TryRecvError::Lagged(dropped)) => output.lag(dropped),
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
         }
     }
-}
-
-/// Empties whatever the broadcast channel still holds.
-async fn drain<S: EventSink, A: Approver>(
-    receiver: &mut SessionEventReceiver,
-    sink: &mut S,
-    approver: &mut A,
-    permissions: &SessionPermissionHandle,
-    mut writing: bool,
-) {
-    loop {
-        match receiver.try_recv() {
-            Ok(event) => {
-                writing = handle(&event, sink, approver, permissions, writing).await;
-            }
-            Err(TryRecvError::Lagged(dropped)) => {
-                writing = writing && emit(sink, lag_notice(dropped));
-            }
-            Err(TryRecvError::Empty | TryRecvError::Closed) => return,
-        }
-    }
-}
-
-/// One session event, whole: resolve it if it is a permission request, map it
-/// onto the sink, and follow with whatever notice the resolution produced.
-///
-/// The one place this sequence exists, shared by the live loop and the
-/// shutdown drain so the two cannot disagree about whether a notice reaches
-/// the sink. Resolution always runs — the turn is blocked on it — while the
-/// emits obey `writing`'s failed-sink short-circuit like every other write.
-async fn handle<S: EventSink, A: Approver>(
-    event: &SessionEvent,
-    sink: &mut S,
-    approver: &mut A,
-    permissions: &SessionPermissionHandle,
-    writing: bool,
-) -> bool {
-    let followup = resolve_if_permission(event, approver, permissions).await;
-    let mut writing = writing && emit_session_event(sink, event);
-    if let Some(notice) = followup {
-        writing = writing && emit(sink, notice);
-    }
-    writing
+    output
 }
 
 /// Answers a pending permission request, and reports when the store failed to
@@ -238,19 +229,6 @@ fn permission_decision(answer: ApprovalAnswer) -> PermissionDecision {
         Some(reason) => decision.with_reason(reason),
         None => decision,
     }
-}
-
-/// Maps and emits one session event. Returns `false` when the sink has failed
-/// and forwarding should stop.
-fn emit_session_event<S: EventSink>(sink: &mut S, event: &SessionEvent) -> bool {
-    match Event::from_session_event(event) {
-        Some(mapped) => emit(sink, mapped),
-        None => true,
-    }
-}
-
-fn emit<S: EventSink>(sink: &mut S, event: Event) -> bool {
-    sink.emit(event).is_ok()
 }
 
 /// A dropped-event notice. The alternative — staying quiet — would leave a

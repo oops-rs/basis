@@ -522,6 +522,31 @@ async fn a_typed_turn_hands_back_the_value_the_model_committed() {
 }
 
 #[tokio::test]
+async fn a_failed_final_write_preserves_the_typed_result_and_usage() {
+    let dir = workspace();
+    let (_runtime, mut run) = prepared(
+        &dir,
+        ForcedToolProvider::answering(json!({ "verdict": "ship", "findings": [] }))
+            .reporting_usage(7, 3),
+    );
+    let sink = basis::FnSink::new(|event| match event {
+        Event::RunFinished { .. } => Err(std::io::ErrorKind::BrokenPipe.into()),
+        _ => Ok(()),
+    });
+    let output = run
+        .output::<Review, _, _>("review", review_spec(), sink, AllowAll)
+        .await
+        .map_err(RunError::from)
+        .unwrap();
+    assert_eq!(output.value.verdict, "ship");
+    assert_eq!(output.report.usage.total_tokens(), 10);
+    assert_eq!(
+        output.report.delivery.failure.unwrap().event,
+        "run_finished"
+    );
+}
+
+#[tokio::test]
 async fn a_typed_turn_streams_the_same_bookends_as_any_other() {
     let dir = workspace();
     let (_runtime, mut run) = prepared(

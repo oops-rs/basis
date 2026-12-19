@@ -178,3 +178,54 @@ async fn continuing_a_finished_conversation_fails_the_turn() {
         report.outcome
     );
 }
+
+#[tokio::test]
+async fn a_deadline_releases_a_parked_approver_and_preserves_the_report() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, model) = super::runtime_writing_a_file(dir.path());
+    let session = super::session(&runtime, dir.path(), model);
+    let mut run = prepare_with_session(
+        session,
+        dir.path(),
+        "write",
+        &context(),
+        "openai",
+        "scripted-model",
+    )
+    .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let report = tokio::time::timeout(
+        Duration::from_secs(3),
+        run.execute_with_approver_and_options(
+            CollectingSink::new(),
+            Recording {
+                inner: Parked,
+                seen: Arc::clone(&seen),
+            },
+            TurnOptions::default().with_deadline(Duration::from_millis(300)),
+        ),
+    )
+    .await
+    .expect("the approval wait ends with the turn")
+    .unwrap();
+
+    assert_eq!(asked_about(&seen.lock().unwrap()), ["files"]);
+    assert_eq!(report.stopped_by, Some(basis::Bound::Deadline));
+    assert!(!dir.path().join("made.txt").exists());
+    assert!(
+        report
+            .sink
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::PermissionRequested { .. }))
+    );
+    assert!(matches!(
+        report.sink.events().last(),
+        Some(Event::RunFinished {
+            stopped_by: Some(basis::Bound::Deadline),
+            ..
+        })
+    ));
+}

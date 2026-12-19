@@ -23,8 +23,8 @@ impl PreparedRun {
     ///
     /// Once the turn begins, every in-turn ending returns an
     /// [`OutputAttemptReport`], including a decode mismatch, a missing output,
-    /// a tripped bound, or a runtime failure. Only setup and stream-forwarding
-    /// failures remain outer [`RunError`]s.
+    /// a tripped bound, or a runtime failure. A sink write failure after the header
+    /// belongs to [`RunReport::delivery`](crate::RunReport::delivery).
     pub async fn output_parts_validated_with_options<T, S, A, V>(
         &mut self,
         parts: Vec<PromptPart>,

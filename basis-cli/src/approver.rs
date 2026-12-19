@@ -78,9 +78,20 @@ impl Approver for TerminalApprover {
 
         let asked = request.clone();
 
-        // Reading stdin blocks for as long as the person takes, so it belongs
-        // on a blocking thread rather than a runtime worker.
-        match tokio::task::spawn_blocking(move || ask(&asked)).await {
+        // Tokio waits for its blocking pool at shutdown. A pending terminal
+        // read must not keep a timed-out CLI invocation alive. This one-shot
+        // reader can deliver an answer only to the turn that created it.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("basis-approval".into())
+            .spawn(move || {
+                let _ = tx.send(ask(&asked));
+            })
+            .is_err()
+        {
+            return refused(request, "the question could not be put to the terminal");
+        }
+        match rx.await {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) => refused(request, "the terminal could not be read"),
             Err(_) => refused(request, "the question could not be put to the terminal"),

@@ -197,6 +197,9 @@ impl From<ApprovalDecision> for ApprovalAnswer {
 /// mentra waiting, so an implementation must answer rather than defer to
 /// something that only happens after the run.
 ///
+/// The future may be dropped when the turn ends, including on cancellation
+/// and deadline. Release any pending question when the future is dropped.
+///
 /// Async because answering genuinely takes time and the caller is an async
 /// task: an ACP approver awaits a round trip to the client, and a terminal one
 /// waits on a person. A synchronous signature would force both to block a
@@ -464,20 +467,10 @@ impl ApprovalGate {
     /// — the fail-closed rule of [`Approver`], enforced from outside for an
     /// approver that answers late.
     ///
-    /// # What it does not bound
-    ///
-    /// Not the run. This is mentra's bound on mentra's own wait: when it fires,
-    /// mentra drops the authorization, fails the call, and carries the turn on
-    /// — while basis's event forwarder is still parked inside
-    /// [`Approver::approve`] for that same request, and nothing here wakes it.
-    /// So an approver that answers *late* is bounded, and one that **never
-    /// answers leaves the run hanging with this set exactly as without it**.
-    ///
-    /// An approver that might never answer has to bound itself, or be woken by
-    /// whatever it is waiting on: `basis-acp`'s is woken by `session/cancel`,
-    /// which ACP requires of a client abandoning a permission request. Setting
-    /// this instead would leave that run hanging on a promise it reads as
-    /// having made.
+    /// This timeout applies to Mentra's wait for one authorization.
+    /// The model may continue after a denial. An approver should bound
+    /// its own I/O to remain available for later requests in that turn.
+    /// When the turn ends, Basis drops any pending approval future.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self

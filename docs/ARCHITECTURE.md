@@ -180,6 +180,15 @@ terminal state is a separate file, so a slow watcher cannot strand completion.
 All of this lives in `basis-tasks`, driven by the binary; `basis` remains
 protocol- and transport-free.
 
+### Turn completion and observation
+
+[ADR-0054](adr/0054-turn-results-and-execution-limits.md) separates execution
+from event delivery. If the sink refuses the header the turn never starts.
+After admission, `RunReport::delivery` records broadcast loss and the first
+write error. A muted sink receives no further writes. Completion drops
+pending approval futures and drains queued events without asking new
+questions. The JSONL CLI reports a failed write even on a successful turn.
+
 ## 3. Extension model (without embedding a scripting language)
 
 pi's extensions are TypeScript modules loaded into a TS host — free for them, expensive for a
