@@ -47,6 +47,9 @@ fs2.workspace = true
 [[bin]]
 name = "basis"
 path = "src/main.rs"
+# The SDK and executable both write doc/basis/index.html. Keep that path
+# for the library in workspace builds. The CLI reference is docs/cli.md.
+doc = false
 
 # Keep in sync with the workspace release profile. Cargo retains this copy
 # in the published standalone package, where `cargo install` reads it.
