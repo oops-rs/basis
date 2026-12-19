@@ -108,8 +108,8 @@ fn run_spec(
     if let Some(effort) = args.effort {
         spec = spec.with_effort(effort.into());
     }
-    // An unattended owner has no human watching it. `basis-tasks` gives every
-    // task a finite default deadline on its own; `--deadline` only narrows it.
+    // basis-tasks applies the default when omitted and clamps an attached
+    // child's deadline to its parent's.
     if let Some(deadline) = args.deadline {
         spec = spec.with_deadline(deadline.duration());
     }

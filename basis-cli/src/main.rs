@@ -1,12 +1,12 @@
-//! The `basis` binary: a thin shell over [`basis`] and [`basis_acp`].
+//! The `basis` binary drives the SDK, durable tasks and protocol adapters.
 //!
-//! Per ADR-0003 the library is the product and this is a wrapper; per ADR-0011
-//! there are two of them, and the CLI is what sits over both. The grammar is
-//! ADR-0015 and ADR-0017's:
+//! The route depends on the caller and spawn flags (ADR-0020).
 //!
 //! ```text
 //! basis "<prompt>"            -> shorthand: exactly `basis spawn "<prompt>"`
-//! basis spawn "<prompt>"      -> enqueue one task and print its durable handle
+//! basis spawn "<prompt>"      -> at a shell, drive a durable task to completion
+//! basis spawn --resumable "…" -> return a handle without driving
+//! basis spawn --json "…"      -> at a shell, stream a direct run
 //! basis send <ID> "<message>" -> enqueue a later turn for a running task
 //! basis ask <ID> "<question>"  -> enqueue a turn and await its reply
 //! basis wait <ID>              -> observe a repeatable terminal result
@@ -18,6 +18,7 @@
 //! basis list                   -> this workspace's tasks, newest first
 //! basis serve --acp           -> ACP server on stdio, for an editor to spawn
 //! basis serve --bridge        -> the same ACP server on a websocket, for a browser
+//! basis serve --a2a <ADDR>    -> serve the agent over A2A
 //! basis fingerprint           -> the workspace's hash, for a caller's own loop
 //! ```
 //!

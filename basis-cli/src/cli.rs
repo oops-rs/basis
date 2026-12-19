@@ -65,7 +65,7 @@ pub(crate) struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Submit one prompt and return its durable task handle.
+    /// Run a prompt or return a resumable task handle.
     #[command(name = "spawn", alias = "run")]
     Spawn(RunArgs),
     /// List this workspace's tasks, last worked in first.
@@ -113,7 +113,7 @@ pub(crate) struct SendArgs {
     /// Wait for this message's correlated reply after enqueueing it.
     #[arg(long = "await")]
     pub(crate) await_result: bool,
-    /// Bound the client wait. The task keeps running if the wait expires.
+    /// Limit this wait. Unfinished work remains attachable when it expires.
     #[arg(long, value_name = "DURATION", requires = "await_result")]
     pub(crate) timeout: Option<DurationArg>,
     /// Emit one JSON object instead of human-readable output.
@@ -127,7 +127,7 @@ pub(crate) struct AskArgs {
     pub(crate) task: String,
     /// Question to enqueue. `-` reads the whole message from stdin.
     pub(crate) message: String,
-    /// Bound the reply wait. The task keeps running if the wait expires.
+    /// Limit this wait. The same message ID can be used to retrieve its reply.
     #[arg(long, value_name = "DURATION")]
     pub(crate) timeout: Option<DurationArg>,
     /// Emit one JSON object instead of human-readable output.
@@ -497,7 +497,7 @@ pub(crate) struct RunArgs {
     #[arg(long, conflicts_with = "await_result")]
     pub(crate) resumable: bool,
 
-    /// Bound the client wait. The task keeps running if the wait expires.
+    /// Limit this wait. Unfinished work remains attachable when it expires.
     #[arg(long, value_name = "DURATION", requires = "await_result")]
     pub(crate) timeout: Option<DurationArg>,
 
@@ -505,7 +505,8 @@ pub(crate) struct RunArgs {
     #[arg(short = 'C', long, value_name = "DIR")]
     pub(crate) workspace: Option<PathBuf>,
 
-    /// Emit one structured task result instead of human-readable output.
+    /// Stream JSONL at a shell. With --await emit one durable task result.
+    /// With --resumable emit a handle without running the task.
     #[arg(long)]
     pub(crate) json: bool,
 
@@ -566,20 +567,19 @@ pub(crate) struct RunArgs {
 
     /// Give up on the run after this long: 90s, 30m, 2h.
     ///
-    /// Local tasks default to 30m because their submitting process exits and
-    /// no daemon is left holding the clock. Setting this narrows that default;
-    /// attached children can only narrow their parent's inherited deadline.
+    /// Durable tasks default to 30m from spawn. An attached child inherits
+    /// the earlier deadline. A direct --json run has no default deadline.
     #[arg(long, value_name = "DURATION")]
     pub(crate) deadline: Option<DurationArg>,
 
-    /// Cap how many tool calls the run may make.
+    /// Limit tool calls across all turns and reattachments of this task.
     #[arg(long, value_name = "N")]
     pub(crate) tool_budget: Option<usize>,
 
-    /// Cap the tokens the run may report using, input plus output.
+    /// Limit reported input and output tokens across turns and reattachments.
     ///
-    /// Soft: the round that crosses the line finishes, then the run ends
-    /// gracefully and keeps what it has. This is the bound that maps to money.
+    /// The model round crossing the limit can finish. The next input is
+    /// refused once the allowance is spent.
     #[arg(long, value_name = "N")]
     pub(crate) token_budget: Option<u64>,
 }
