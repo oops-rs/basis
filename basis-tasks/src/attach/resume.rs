@@ -1,96 +1,148 @@
-//! Where a reattached task picks up: which of its turns finished, and which
-//! one a crash cut off.
-//!
-//! Two facts decide it, both read off the resumed conversation. mentra
-//! recovers a turn the crash cut off before the model committed anything by
-//! rolling it back, so it simply is not there, and the work that started it
-//! runs again. A turn cut off *after* the model acted — tool calls made, no
-//! answer yet — is kept, its unfinished calls closed as having an unknown
-//! effect (mentra#64), and is continued rather than asked again: asking
-//! again would put the prompt into the conversation twice, and settling it
-//! would report an answer nobody gave.
+//! Reconcile one durable input against the recovered conversation (ADR-0055).
+//! The attach lock makes the position sampled before submission meaningful.
+//! A receipt can be published any number of times without resubmitting work.
 
-use basis::PreparedRun;
+use basis::{Bound, PreparedRun, runtime::Role};
 
-use crate::{inbox, state::TaskMeta};
+use crate::{
+    data_dir::AgentPaths,
+    inbox,
+    state::{
+        MAX_RESULT_BYTES, MessageReply, MessageState, TaskInput, TaskMeta, TurnCheckpoint,
+        bounded_text, now_ms, save_meta,
+    },
+};
 
-use crate::data_dir::AgentPaths;
-
-/// What one turn of the attach loop sends.
-pub(super) enum Work {
-    /// The task's recorded prompt.
-    Prompt,
-    /// A message from the inbox: its id, then its body.
-    Message(String, String),
-    /// The turn a crash interrupted, finished from where the conversation
-    /// ends; the id is the message whose turn it was, `None` for the
-    /// prompt's.
-    Continue(Option<String>),
+/// Only Submit sends a user message. Continue preserves the identity of
+/// the interrupted input without appending anything to the conversation.
+pub(super) enum Step {
+    Submit(TaskInput),
+    Continue(TaskInput),
+    Answered(MessageReply),
+    NoAnswer,
 }
 
-impl Work {
-    /// The inbox message this turn's reply answers, if any.
-    pub(super) fn message_id(&self) -> Option<&str> {
-        match self {
-            Self::Message(id, _) | Self::Continue(Some(id)) => Some(id),
-            Self::Prompt | Self::Continue(None) => None,
-        }
+fn position(run: &PreparedRun) -> Option<String> {
+    run.session().leaf().map(ToString::to_string)
+}
+
+/// Checkpoint before claiming the message in the inbox. If the process
+/// exits between writes, claim() can take the same ID from either state.
+pub(super) fn begin(
+    paths: &AgentPaths,
+    meta: &mut TaskMeta,
+    run: &PreparedRun,
+    input: &TaskInput,
+    continuing: bool,
+) -> Result<(), String> {
+    meta.turn = Some(TurnCheckpoint::Driving {
+        input: input.clone(),
+        before: position(run),
+        continuing,
+    });
+    meta.updated_ms = now_ms();
+    save_meta(paths, meta)
+}
+
+fn answer(result: String, stopped_by: Option<Bound>) -> MessageReply {
+    let (result, result_truncated) = bounded_text(result, MAX_RESULT_BYTES);
+    MessageReply {
+        result,
+        result_truncated,
+        stopped_by,
     }
 }
 
-/// Where a reattached task's turn loop starts.
-#[derive(Default)]
-pub(super) struct Recovered {
-    /// The recorded prompt has been answered — by a turn that finished.
-    pub(super) initial_done: bool,
-    /// A turn to continue before anything else: `Some(None)` is the
-    /// prompt's, `Some(Some(id))` message `id`'s.
-    pub(super) interrupted: Option<Option<String>>,
-    /// The newest answer the conversation holds, standing in for the crashed
-    /// process's unrecorded result when nothing is left to run.
-    pub(super) last_result: String,
+/// Commit before publishing: a reader that can see the reply can rely on
+/// the task having already recorded its identity, result and total spend.
+pub(super) fn complete(
+    paths: &AgentPaths,
+    meta: &mut TaskMeta,
+    input: TaskInput,
+    result: String,
+    stopped_by: Option<Bound>,
+) -> Result<Step, String> {
+    let reply = answer(result, stopped_by);
+    meta.turn = Some(TurnCheckpoint::Answered {
+        input,
+        reply: reply.clone(),
+    });
+    meta.updated_ms = now_ms();
+    save_meta(paths, meta)?;
+    publish(paths, meta)?;
+    Ok(Step::Answered(reply))
 }
 
-/// Reads where `run`, this task's own conversation resumed, stands.
-/// `reverted` are the inbox messages this attach found in flight and put
-/// back to pending; a continued message's turn is claimed back from them.
+/// Called even before checking cancellation or expiry: a previously
+/// answered message keeps its own receipt if a later turn cannot start.
+pub(super) fn publish(paths: &AgentPaths, meta: &TaskMeta) -> Result<(), String> {
+    if let Some(TurnCheckpoint::Answered {
+        input: TaskInput::Message(id),
+        reply,
+    }) = &meta.turn
+    {
+        inbox::finish(paths, id, reply)?;
+    }
+    Ok(())
+}
+
 pub(super) fn recover(
     paths: &AgentPaths,
-    meta: &TaskMeta,
+    meta: &mut TaskMeta,
     run: &PreparedRun,
-    reverted: &[String],
-) -> Result<Recovered, String> {
-    let past_inherited = run.answered_turns() > meta.answered_before;
-    let last_result = run.last_assistant_text().unwrap_or_default();
-    if !run.has_interrupted_turn() {
-        // Every turn in the conversation finished. One past what this task
-        // inherited means the recorded prompt was answered, and running it
-        // again would ask it twice.
-        return Ok(Recovered {
-            initial_done: past_inherited,
-            interrupted: None,
-            last_result,
-        });
+) -> Result<Step, String> {
+    match &meta.turn {
+        Some(TurnCheckpoint::Answered { reply, .. }) => Ok(Step::Answered(reply.clone())),
+        Some(TurnCheckpoint::Driving {
+            input,
+            before,
+            continuing,
+        }) => {
+            let moved = *before != position(run);
+            if run.has_interrupted_turn() && (moved || *continuing) {
+                return Ok(Step::Continue(input.clone()));
+            }
+            if !moved {
+                // No committed work since admission, including a rollback to
+                // an interrupted conversation inherited from a previous task.
+                return Ok(Step::Submit(input.clone()));
+            }
+            // A changed leaf can also be a tool result at a graceful stop.
+            // Only the final entry can answer this input.
+            match run.history().last() {
+                Some(message) if message.role == Role::Assistant => {
+                    complete(paths, meta, input.clone(), message.text(), None)
+                }
+                _ => Ok(Step::NoAnswer),
+            }
+        }
+        None => legacy(paths, meta, run),
     }
-    // A message is in flight only between the turn that starts it and the
-    // reply that ends it, and messages start only once the prompt finished:
-    // an interrupted turn with one in flight is that message's.
-    if let Some(id) = reverted.last()
-        && inbox::claim(paths, id)?
+}
+
+/// Pre-0055 tasks have only the initial answer count and the in-flight
+/// marker. Keep their previous recovery policy until the next admission
+/// installs a position. Never compare prompt or message bodies.
+fn legacy(paths: &AgentPaths, meta: &TaskMeta, run: &PreparedRun) -> Result<Step, String> {
+    if let Some(message) = inbox::load(paths)?
+        .into_iter()
+        .find(|m| m.state == MessageState::InFlight)
     {
-        return Ok(Recovered {
-            initial_done: true,
-            interrupted: Some(Some(id.clone())),
-            last_result,
+        let input = TaskInput::Message(message.id);
+        return Ok(if run.has_interrupted_turn() {
+            Step::Continue(input)
+        } else {
+            Step::Submit(input)
         });
     }
-    // Otherwise it is the prompt's — provided the prompt's turn is there at
-    // all. A conversation this task continues may arrive already
-    // interrupted; if the prompt's own turn rolled back, nothing past what
-    // was inherited was committed, and the prompt is still to be asked.
-    Ok(Recovered {
-        initial_done: false,
-        interrupted: past_inherited.then_some(None),
-        last_result,
-    })
+    if run.answered_turns() <= meta.answered_before {
+        Ok(Step::Submit(TaskInput::Prompt))
+    } else if run.has_interrupted_turn() {
+        Ok(Step::Continue(TaskInput::Prompt))
+    } else {
+        Ok(Step::Answered(answer(
+            run.last_assistant_text().unwrap_or_default(),
+            None,
+        )))
+    }
 }

@@ -54,6 +54,93 @@ async fn drive_attached(data: &DataDir, task: &str) -> Value {
 }
 
 #[tokio::test]
+async fn restoring_the_position_distinguishes_a_rollback_from_a_committed_answer() {
+    let (dir, data) = data();
+    let task = handle(1);
+    let paths = record(&data, &task, None, true, None);
+    let id = inbox::enqueue(&paths, &task, "same".into()).unwrap();
+    let mock = mentra::test::MockRuntime::builder()
+        .model("mock-model", "openai")
+        .text("earlier")
+        .text("latest")
+        .build()
+        .unwrap();
+    let session = mock.runtime().create_session("test", mock.model()).unwrap();
+    let mut run = basis::run::prepare_with_session(
+        session,
+        dir.path(),
+        "same",
+        &basis::ContextConfig::none(),
+        "openai",
+        "mock-model",
+    )
+    .unwrap();
+    run.execute_with_approver(basis::NullSink, AllowAll)
+        .await
+        .unwrap();
+    let input = TaskInput::Message(id.clone());
+    let mut meta = load_meta(&paths).unwrap();
+    resume::begin(&paths, &mut meta, &run, &input, false).unwrap();
+    // Crash after persisting the intention, both before and after claiming.
+    for _ in 0..2 {
+        let mut loaded = load_meta(&paths).unwrap();
+        assert!(
+            matches!(resume::recover(&paths, &mut loaded, &run).unwrap(), Step::Submit(got) if got == input)
+        );
+        assert_eq!(inbox::claim(&paths, &id).unwrap(), "same");
+    }
+    run.send_with_options("same", basis::NullSink, AllowAll, TurnOptions::default())
+        .await
+        .unwrap();
+    // Mentra committed the message but the driver's receipt was never written.
+    let mut loaded = load_meta(&paths).unwrap();
+    assert!(
+        matches!(resume::recover(&paths, &mut loaded, &run).unwrap(), Step::Answered(answer) if answer.result == "latest")
+    );
+    assert_eq!(
+        inbox::load(&paths).unwrap()[0]
+            .reply
+            .as_ref()
+            .unwrap()
+            .result,
+        "latest"
+    );
+}
+
+#[tokio::test]
+async fn a_receipt_saved_before_inbox_publication_settles_without_a_provider() {
+    let (_dir, data) = data();
+    let task = handle(1);
+    let paths = record(&data, &task, None, true, None);
+    let id = inbox::enqueue(&paths, &task, "question".into()).unwrap();
+    inbox::claim(&paths, &id).unwrap();
+    let mut meta = load_meta(&paths).unwrap();
+    meta.usage.input_tokens = 7;
+    meta.usage.output_tokens = 3;
+    let reply = MessageReply {
+        result: "committed".into(),
+        result_truncated: true,
+        stopped_by: Some(Bound::TokenBudget),
+    };
+    meta.turn = Some(TurnCheckpoint::Answered {
+        input: TaskInput::Message(id),
+        reply: reply.clone(),
+    });
+    save_meta(&paths, &meta).unwrap();
+    assert_eq!(
+        inbox::load(&paths).unwrap()[0].state,
+        MessageState::InFlight
+    );
+    let terminal = drive_attached(&data, &task).await;
+    assert_eq!(terminal["result"], "committed");
+    assert_eq!(terminal["result_truncated"], true);
+    assert_eq!(terminal["stopped_by"], "token_budget");
+    assert_eq!(terminal["usage"]["input_tokens"], 7);
+    assert_eq!(inbox::load(&paths).unwrap()[0].reply, Some(reply));
+    assert!(inbox::enqueue(&paths, &task, "too late".into()).is_err());
+}
+
+#[tokio::test]
 async fn a_recorded_completion_resumes_to_the_same_terminal() {
     let (_dir, data) = data();
     let task = handle(1);
@@ -224,7 +311,7 @@ async fn terminal_failure_resolves_unanswered_messages() {
     let paths = record(&data, &task, None, true, None);
     let first = inbox::enqueue(&paths, &task, "first".to_string()).unwrap();
     let second = inbox::enqueue(&paths, &task, "second".to_string()).unwrap();
-    inbox::start_next(&paths).unwrap();
+    inbox::claim(&paths, &first).unwrap();
     // The worker fails after accepting the messages.
     let mut meta = load_meta(&paths).unwrap();
     meta.pending_terminal = Some(Terminal::Failed {

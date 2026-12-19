@@ -186,6 +186,21 @@ fn spec(prompt: &str, model: &str) -> RunSpec {
         .with_approve(Approve::Always)
 }
 
+struct ExitOnFinish {
+    after: usize,
+    count: std::sync::atomic::AtomicUsize,
+}
+
+impl basis_tasks::LiveSink for ExitOnFinish {
+    fn on_event(&self, event: &Value) {
+        if event["type"] == "run_finished"
+            && self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == self.after
+        {
+            std::process::exit(77);
+        }
+    }
+}
+
 /// The first life: drives the task until the test kills it. Prints the
 /// handle (and a message id, when it sends one) before it starts driving.
 #[test]
@@ -198,6 +213,20 @@ fn first_life_that_dies_mid_tool_round() {
     let field = |name: &str| setup[name].as_str().unwrap().to_string();
     isolate_environment();
     let tasks = Tasks::open_at(field("data"), field("workspace")).unwrap();
+    if let Some(after) = setup["exit_after"].as_u64() {
+        let handle = TaskHandle::parse(field("handle")).unwrap();
+        let live = Arc::new(ExitOnFinish {
+            after: after as usize,
+            count: Default::default(),
+        });
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            tasks
+                .wait(&handle, None, Duration::from_secs(20), Some(live))
+                .await
+                .unwrap();
+        });
+        panic!("the live callback should have exited");
+    }
     let mut spec = spec(&field("prompt"), &field("model"));
     if let Some(limit) = setup["tool_budget"].as_u64() {
         spec = spec.with_tool_budget(limit as usize);
@@ -381,6 +410,66 @@ async fn a_message_cut_off_mid_tool_round_gets_its_reply_from_the_continued_turn
         1,
         "the message is not sent a second time"
     );
+}
+
+#[tokio::test]
+async fn committed_inputs_are_repaired_once_even_when_their_text_is_identical() {
+    isolate_environment();
+    for exit_after in [1, 2, 3] {
+        let model = ScriptedEndpoint::start(vec![
+            Reply::Text("initial"),
+            Reply::Text("first reply"),
+            Reply::Text("second reply"),
+        ]);
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let tasks = Tasks::open_at(data.path(), workspace.path()).unwrap();
+        let handle = tasks.spawn(spec("again", &model.base_url)).unwrap();
+        let first = tasks.send(&handle, "again").unwrap();
+        let second = tasks.send(&handle, "again").unwrap();
+        let setup = json!({
+            "data": data.path(), "workspace": workspace.path(), "handle": handle.as_str(),
+            "exit_after": exit_after,
+        });
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "first_life_that_dies_mid_tool_round",
+                "--ignored",
+            ])
+            .env(FIRST_LIFE, setup.to_string())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(77));
+        assert!(tasks.terminal(&handle).unwrap().is_none());
+        let tasks = Tasks::open_at(data.path(), workspace.path()).unwrap();
+        for _ in 0..2 {
+            let WaitOutcome::Terminal(record) = tasks
+                .wait(&handle, None, Duration::from_secs(20), None)
+                .await
+                .unwrap()
+            else {
+                panic!("timeout")
+            };
+            assert_eq!(model.requests().len(), 3, "exit after turn {exit_after}");
+            assert_eq!(record.usage.unwrap().total_tokens(), 30);
+            assert_eq!(
+                record.terminal,
+                Some(Terminal::Succeeded {
+                    result: "second reply".into()
+                })
+            );
+            let messages = tasks.inbox(&handle).unwrap().messages;
+            assert_eq!(messages.len(), 2);
+            for (msg, id, answer) in [
+                (&messages[0], &first, "first reply"),
+                (&messages[1], &second, "second reply"),
+            ] {
+                assert_eq!(&msg.id, id);
+                assert_eq!(msg.reply.as_ref().unwrap().result, answer);
+            }
+        }
+    }
 }
 
 #[tokio::test]

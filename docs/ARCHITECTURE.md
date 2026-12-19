@@ -182,6 +182,15 @@ protocol- and transport-free.
 
 ### Turn completion and observation
 
+[ADR-0055](adr/0055-durable-input-checkpoints.md) gives each task one current
+input checkpoint in `meta.json`. Before execution it names the prompt or
+inbox ID and the conversation leaf. On reattachment the same leaf permits
+resubmission, an interrupted turn continues, and a new committed answer
+repairs the receipt. A saved receipt is replayable without a provider.
+The driver publishes `run_finished` after recording the decision. The final
+empty-inbox check and closure to new messages share the sender's lock.
+Older active tasks use their previous recovery policy until first admission.
+
 A durable driver checkpoints observed usage and tool starts synchronously
 under its attach lock. On reattach the new run starts with the remaining task
 allowance. The capped presentation journal never participates in accounting.

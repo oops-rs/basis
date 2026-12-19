@@ -121,76 +121,46 @@ pub(crate) fn enqueue(paths: &AgentPaths, task: &str, body: String) -> Result<St
     })
 }
 
-/// Marks the next pending message in-flight and returns it, for the executor's
-/// turn boundary.
-/// Whether a message is waiting to be driven — [`start_next`] without the
-/// claim, for an executor deciding whether there *is* a next turn before
-/// committing to run it.
-pub(crate) fn has_pending(paths: &AgentPaths) -> Result<bool, String> {
+/// Examine the queue before the driver persists its input checkpoint.
+/// Only the attach holder consumes messages. Other writers can only append.
+pub(crate) fn next(paths: &AgentPaths) -> Result<Option<String>, String> {
     Ok(load(paths)?
-        .iter()
-        .any(|message| message.state == MessageState::Pending))
+        .into_iter()
+        .find(|message| message.state != MessageState::Delivered)
+        .map(|message| message.id))
 }
 
-pub(crate) fn start_next(paths: &AgentPaths) -> Result<Option<(String, String)>, String> {
+/// Claim the checkpoint's exact input. Repeating an interrupted claim is safe.
+pub(crate) fn claim(paths: &AgentPaths, id: &str) -> Result<String, String> {
     update(paths, |messages| {
-        let Some(message) = messages
+        let message = messages
             .iter_mut()
-            .find(|message| message.state == MessageState::Pending)
-        else {
-            return Ok(None);
-        };
+            .find(|message| message.state != MessageState::Delivered)
+            .filter(|message| message.id == id)
+            .ok_or_else(|| format!("message {id} is not the next task input"))?;
         message.state = MessageState::InFlight;
-        Ok(Some((message.id.clone(), message.body.clone())))
+        Ok(message.body.clone())
     })
 }
 
-/// Records one correlated reply and delivers its message.
-pub(crate) fn finish(
-    paths: &AgentPaths,
-    id: &str,
-    reply: Option<MessageReply>,
-) -> Result<(), String> {
+/// Publishing an already committed receipt is idempotent. A conflicting
+/// answer indicates inconsistent durable state and must never replace it.
+pub(crate) fn finish(paths: &AgentPaths, id: &str, reply: &MessageReply) -> Result<(), String> {
     update(paths, |messages| {
-        if let Some(message) = messages.iter_mut().find(|message| message.id == id) {
-            message.state = MessageState::Delivered;
-            message.reply = reply;
+        let message = messages
+            .iter_mut()
+            .find(|message| message.id == id)
+            .ok_or_else(|| format!("missing task input {id}"))?;
+        if message.state == MessageState::Delivered {
+            return if message.reply.as_ref() == Some(reply) {
+                Ok(())
+            } else {
+                Err(format!("conflicting task receipt for {id}"))
+            };
         }
+        message.state = MessageState::Delivered;
+        message.reply = Some(reply.clone());
         Ok(())
-    })
-}
-
-/// A message left in flight by a crash reverts to pending on attach; the
-/// re-driven turn may repeat tool side effects (ADR-0019 states this in bold).
-/// Returns the ids it reverted, in inbox order — the attach that finds the
-/// conversation inside an interrupted turn knows from them whose turn that
-/// was, and [`claim`]s it back.
-pub(crate) fn revert_in_flight(paths: &AgentPaths) -> Result<Vec<String>, String> {
-    update(paths, |messages| {
-        let mut reverted = Vec::new();
-        for message in messages.iter_mut() {
-            if message.state == MessageState::InFlight {
-                message.state = MessageState::Pending;
-                reverted.push(message.id.clone());
-            }
-        }
-        Ok(reverted)
-    })
-}
-
-/// Marks message `id` in flight again: the turn it started is being
-/// continued rather than asked anew, so the reply it gets is that turn's.
-/// `false` when no pending message has that id.
-pub(crate) fn claim(paths: &AgentPaths, id: &str) -> Result<bool, String> {
-    update(paths, |messages| {
-        let Some(message) = messages
-            .iter_mut()
-            .find(|message| message.id == id && message.state == MessageState::Pending)
-        else {
-            return Ok(false);
-        };
-        message.state = MessageState::InFlight;
-        Ok(true)
     })
 }
 
@@ -331,30 +301,23 @@ mod tests {
         let first = enqueue(&paths, &task, "first".to_string()).unwrap();
         let second = enqueue(&paths, &task, "second".to_string()).unwrap();
 
-        let (started, _) = start_next(&paths).unwrap().unwrap();
-        assert_eq!(started, first);
-        finish(
-            &paths,
-            &first,
-            Some(MessageReply {
-                result: "reply one".to_string(),
+        for (id, answer) in [(&first, "reply one"), (&second, "reply two")] {
+            assert_eq!(next(&paths).unwrap().as_ref(), Some(id));
+            claim(&paths, id).unwrap();
+            let reply = MessageReply {
+                result: answer.to_owned(),
                 result_truncated: false,
                 stopped_by: None,
-            }),
-        )
-        .unwrap();
-        let (next, _) = start_next(&paths).unwrap().unwrap();
-        assert_eq!(next, second);
-        finish(
-            &paths,
-            &second,
-            Some(MessageReply {
-                result: "reply two".to_string(),
-                result_truncated: false,
-                stopped_by: None,
-            }),
-        )
-        .unwrap();
+            };
+            finish(&paths, id, &reply).unwrap();
+            finish(&paths, id, &reply).unwrap();
+            let changed = MessageReply {
+                result: "incorrect".to_owned(),
+                ..reply
+            };
+            assert!(finish(&paths, id, &changed).is_err());
+        }
+        assert!(next(&paths).unwrap().is_none());
 
         let messages = load(&paths).unwrap();
         for (id, reply) in [(&first, "reply one"), (&second, "reply two")] {
@@ -373,7 +336,7 @@ mod tests {
         let (paths, task) = agent(&dir);
         let first = enqueue(&paths, &task, "first".to_string()).unwrap();
         let second = enqueue(&paths, &task, "second".to_string()).unwrap();
-        start_next(&paths).unwrap();
+        claim(&paths, &first).unwrap();
 
         let terminal = json!({"state": "failed", "error": "provider failed"});
         update(&paths, |messages| {
@@ -430,29 +393,16 @@ mod tests {
     }
 
     #[test]
-    fn a_crashed_turns_message_reverts_to_pending_on_attach() {
+    fn an_in_flight_message_keeps_its_place_and_identity() {
         let dir = tempfile::tempdir().unwrap();
         let (paths, task) = agent(&dir);
-        let id = enqueue(&paths, &task, "in flight".to_string()).unwrap();
-        start_next(&paths).unwrap();
-        assert_eq!(revert_in_flight(&paths).unwrap(), vec![id.clone()]);
-        let (again, _) = start_next(&paths).unwrap().expect("re-driveable");
-        assert_eq!(again, id);
-    }
-
-    #[test]
-    fn a_reverted_message_can_be_claimed_back_for_its_continued_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let (paths, task) = agent(&dir);
-        let id = enqueue(&paths, &task, "in flight".to_string()).unwrap();
-        let later = enqueue(&paths, &task, "queued behind it".to_string()).unwrap();
-        start_next(&paths).unwrap();
-        revert_in_flight(&paths).unwrap();
-
-        assert!(claim(&paths, &id).unwrap());
-        assert!(!claim(&paths, &id).unwrap(), "already in flight");
-        assert!(!claim(&paths, "no-such-message").unwrap());
-        let (next, _) = start_next(&paths).unwrap().expect("the queue moves on");
-        assert_eq!(next, later, "the claimed message is not handed out twice");
+        let id = enqueue(&paths, &task, "same".to_string()).unwrap();
+        let later = enqueue(&paths, &task, "same".to_string()).unwrap();
+        for _ in 0..2 {
+            assert_eq!(next(&paths).unwrap().as_ref(), Some(&id));
+            assert_eq!(claim(&paths, &id).unwrap(), "same");
+            assert!(claim(&paths, &later).is_err());
+        }
+        assert!(claim(&paths, "unknown").is_err());
     }
 }

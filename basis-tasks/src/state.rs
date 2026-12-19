@@ -270,6 +270,30 @@ fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
+/// Exactly one driver advances the current input (ADR-0055). Message
+/// identity stays distinct from the possibly identical text of another turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TaskInput {
+    Prompt,
+    Message(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub(crate) enum TurnCheckpoint {
+    Driving {
+        input: TaskInput,
+        /// Mentra's opaque transcript leaf at admission, absent on an empty history.
+        before: Option<String>,
+        continuing: bool,
+    },
+    Answered {
+        input: TaskInput,
+        reply: MessageReply,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct TaskMeta {
     pub id: String,
@@ -295,6 +319,9 @@ pub(crate) struct TaskMeta {
     /// `succeeded` without ever asking its prompt.
     #[serde(default)]
     pub answered_before: usize,
+    /// Absent on old records and before the first input is admitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnCheckpoint>,
     pub prompt: String,
     pub options: RunOptions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -360,6 +387,7 @@ impl TaskMeta {
             agent_id: String::new(),
             continues: None,
             answered_before: 0,
+            turn: None,
             prompt,
             options,
             pending_terminal: None,

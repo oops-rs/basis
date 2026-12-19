@@ -72,7 +72,7 @@ use basis::{
 use serde_json::Value;
 use tokio::time::{self, Instant};
 
-use self::resume::{Recovered, Work, recover};
+use self::resume::Step;
 use crate::{
     Error,
     approve::Approve,
@@ -82,9 +82,9 @@ use crate::{
     live::DriveContext,
     lock,
     state::{
-        MAX_RESULT_BYTES, MAX_TASKS, MessageReply, TaskMeta, Terminal, TerminalRecord,
-        bounded_text, cancel_requested, load_meta, now_ms, read_terminal, request_cancel,
-        save_meta, write_terminal,
+        MAX_RESULT_BYTES, MAX_TASKS, MessageReply, TaskInput, TaskMeta, Terminal, TerminalRecord,
+        TurnCheckpoint, bounded_text, cancel_requested, load_meta, now_ms, read_terminal,
+        request_cancel, save_meta, write_terminal,
     },
 };
 
@@ -505,6 +505,12 @@ async fn run_model(
     if ctx.is_stopping() {
         return Ok(Turns::Yielded);
     }
+    resume::publish(paths, meta)?;
+    if let Some(TurnCheckpoint::Answered { reply, .. }) = &meta.turn
+        && after_reply(paths, meta, reply.clone())?.is_none()
+    {
+        return Ok(Turns::Recorded);
+    }
     if meta.deadline_passed() {
         return record_pending(
             paths,
@@ -520,7 +526,6 @@ async fn run_model(
     if cancel_requested(paths) {
         return record_pending(paths, meta, Terminal::Cancelled, None);
     }
-    let reverted = inbox::revert_in_flight(paths)?;
 
     let events = match EventLog::open(paths) {
         Ok(log) => Arc::new(Mutex::new(log)),
@@ -589,16 +594,11 @@ async fn run_model(
         save_meta(paths, meta)?;
     }
 
-    let Recovered {
-        mut initial_done,
-        mut interrupted,
-        mut last_result,
-    } = if reattached {
-        recover(paths, meta, &run, &reverted)?
+    let mut step = if reattached {
+        resume::recover(paths, meta, &run)?
     } else {
-        Recovered::default()
+        Step::Submit(TaskInput::Prompt)
     };
-    let mut last_stopped_by: Option<Bound> = None;
 
     let cancellation = CancellationToken::default();
     loop {
@@ -624,29 +624,32 @@ async fn run_model(
                 Some(Bound::Deadline),
             );
         }
-        // The waiter's deadline stops the *next turn*, not the task: with
-        // one still to run (the prompt, or a pending message) this attach
-        // ends here, meta saved, nothing recorded, so the next attach
-        // resumes at this same boundary. With nothing left to run there is
-        // no turn to withhold, and the completion below is recorded as
-        // usual — a finished task is not kept unsettled by an impatient
-        // observer. Checked before `start_next`, which would otherwise mark
-        // a message in flight that this process is not going to drive.
-        if ctx.waiter_expired()
-            && (!initial_done || interrupted.is_some() || inbox::has_pending(paths)?)
-        {
+        let (input, continuing) = match step {
+            Step::Continue(input) => (input, true),
+            Step::Submit(input) => (input, false),
+            Step::Answered(reply) => {
+                let Some(input) = after_reply(paths, meta, reply)? else {
+                    return Ok(Turns::Recorded);
+                };
+                (input, false)
+            }
+            Step::NoAnswer => {
+                return record_failure(
+                    paths,
+                    meta,
+                    "the recovered turn ended without an assistant answer".into(),
+                    None,
+                );
+            }
+        };
+        // The waiter's deadline stops the next turn without claiming it.
+        if ctx.waiter_expired() {
             return yielded(paths, meta);
         }
-        let work = if let Some(message) = interrupted.take() {
-            Work::Continue(message)
-        } else if !initial_done {
-            Work::Prompt
-        } else if let Some((id, body)) = inbox::start_next(paths)? {
-            Work::Message(id, body)
-        } else {
-            let (result, truncated) = bounded_text(last_result, MAX_RESULT_BYTES);
-            meta.result_truncated = truncated;
-            return record_pending(paths, meta, Terminal::Succeeded { result }, last_stopped_by);
+        resume::begin(paths, meta, &run, &input, continuing)?;
+        let message = match &input {
+            TaskInput::Prompt => None,
+            TaskInput::Message(id) => Some(inbox::claim(paths, id)?),
         };
 
         let mut turn = TurnOptions::default().with_cancel(cancellation.clone());
@@ -662,22 +665,20 @@ async fn run_model(
             Err(error) => return record_failure(paths, meta, error.to_string(), None),
         };
         let sink = FileSink {
+            finish: None,
             log: Arc::clone(&events),
             ctx: ctx.clone(),
         };
         let meter = meter::Meter::start(&run, paths, meta, cancellation.clone());
-        let completed_message = work.message_id().map(str::to_owned);
         let execution = async {
-            match work {
-                Work::Message(_, body) => run.send_with_options(body, sink, approver, turn).await,
-                Work::Prompt => {
-                    run.execute_with_approver_and_options(sink, approver, turn)
-                        .await
-                }
-                Work::Continue(_) => {
-                    run.continue_interrupted_with_options(sink, approver, turn)
-                        .await
-                }
+            if continuing {
+                run.continue_interrupted_with_options(sink, approver, turn)
+                    .await
+            } else if let Some(body) = message {
+                run.send_with_options(body, sink, approver, turn).await
+            } else {
+                run.execute_with_approver_and_options(sink, approver, turn)
+                    .await
             }
         };
         let bounded = async {
@@ -745,48 +746,57 @@ async fn run_model(
         // The tap already persisted each charge. Adding report.usage here
         // would count it twice, including on the resume path.
         let stopped_by = report.stopped_by;
-        match report.outcome {
-            // Failed as the host went away, quite possibly because it did: not
-            // an outcome anyone may be told. mentra rolled the turn back.
+        let recorded = match report.outcome {
             RunOutcome::Error { .. } if ctx.is_stopping() => return yielded(paths, meta),
-            RunOutcome::Error { message } => {
-                return if cancel_requested(paths) {
-                    record_pending(paths, meta, Terminal::Cancelled, None)
-                } else {
-                    record_failure(paths, meta, message, stopped_by)
-                };
+            RunOutcome::Error { .. } if cancel_requested(paths) => {
+                record_pending(paths, meta, Terminal::Cancelled, None)?
             }
+            RunOutcome::Error { message } => record_failure(paths, meta, message, stopped_by)?,
             RunOutcome::Ok => {
-                let result = report.final_message.unwrap_or_default();
-                if let Some(id) = completed_message {
-                    let (reply, result_truncated) = bounded_text(result.clone(), MAX_RESULT_BYTES);
-                    inbox::finish(
-                        paths,
-                        &id,
-                        Some(MessageReply {
-                            result: reply,
-                            result_truncated,
-                            stopped_by,
-                        }),
-                    )?;
-                }
-                initial_done = true;
-                last_result = result;
-                last_stopped_by = stopped_by;
-            }
-            // An outcome this build does not know — the enum is
-            // `#[non_exhaustive]` — is recorded as the failure it is rather
-            // than guessed into a success.
-            outcome => {
-                return record_failure(
+                step = resume::complete(
                     paths,
                     meta,
-                    format!("unrecognized run outcome: {}", outcome.type_tag()),
+                    input,
+                    report.final_message.unwrap_or_default(),
                     stopped_by,
-                );
+                )?;
+                report.sink.publish_finish();
+                continue;
             }
-        }
+            outcome => record_failure(
+                paths,
+                meta,
+                format!("unrecognized run outcome: {}", outcome.type_tag()),
+                stopped_by,
+            )?,
+        };
+        report.sink.publish_finish();
+        return Ok(recorded);
     }
+}
+
+/// Serialize the final empty-queue decision with senders. After observing
+/// an empty inbox we must publish pending_terminal before enqueue can win.
+fn after_reply(
+    paths: &AgentPaths,
+    meta: &mut TaskMeta,
+    reply: MessageReply,
+) -> Result<Option<TaskInput>, String> {
+    let _guard = lock::exclusive(&paths.inbox_lock())
+        .map_err(|error| format!("lock task inbox: {error}"))?;
+    if let Some(id) = inbox::next(paths)? {
+        return Ok(Some(TaskInput::Message(id)));
+    }
+    meta.result_truncated = reply.result_truncated;
+    record_pending(
+        paths,
+        meta,
+        Terminal::Succeeded {
+            result: reply.result,
+        },
+        reply.stopped_by,
+    )?;
+    Ok(None)
 }
 
 /// Ends this attach at a turn boundary with nothing recorded: `meta` saved
@@ -812,6 +822,8 @@ fn record_pending(
     } else {
         meta.stopped_by = stopped_by;
     }
+    // The final record takes over from the last published turn receipt.
+    meta.turn = None;
     meta.pending_terminal = Some(completion);
     meta.updated_ms = now_ms();
     save_meta(paths, meta)?;
@@ -1101,23 +1113,37 @@ fn remaining_deadline(deadline_at: Option<u64>) -> Option<Duration> {
 /// The executor's event sink: every event lands in `events.jsonl`, and — when
 /// a shell is waiting on this process — on that terminal as it happens.
 ///
-/// One serialization feeds both, because the journal's shape is already the
-/// shape the renderer reads — the terminal borrows it and the journal takes
-/// it, so an event is never copied to be shown. Both kinds of failure are
-/// swallowed: observability never fails the run, and a closed stdout says
-/// nobody is reading, not that the work should stop.
+/// A closing event becomes visible only after its receipt or terminal
+/// decision is durable. Journal and presentation remain best effort.
 struct FileSink {
     log: Arc<Mutex<EventLog>>,
     ctx: DriveContext,
+    finish: Option<Box<Event>>,
+}
+
+impl FileSink {
+    fn publish(&self, event: Event) {
+        if let Ok(value) = serde_json::to_value(&event) {
+            if let Ok(mut log) = self.log.lock() {
+                let _ = log.append(event);
+            }
+            self.ctx.show(&value);
+        }
+    }
+
+    fn publish_finish(mut self) {
+        if let Some(event) = self.finish.take() {
+            self.publish(*event);
+        }
+    }
 }
 
 impl EventSink for FileSink {
     fn emit(&mut self, event: Event) -> io::Result<()> {
-        if let Ok(value) = serde_json::to_value(&event) {
-            self.ctx.show(&value);
-            if let Ok(mut log) = self.log.lock() {
-                let _ = log.append(event);
-            }
+        if matches!(event, Event::RunFinished { .. }) {
+            self.finish = Some(Box::new(event));
+        } else {
+            self.publish(event);
         }
         Ok(())
     }
