@@ -666,7 +666,10 @@ async fn run_model(
             ctx: ctx.clone(),
         };
         let meter = meter::Meter::start(&run, meta.spend());
-        let execution = async {
+        // Keep one copy of the SDK turn in this frame. Passing it by value
+        // through timeout, select and metering multiplies the future size
+        // enough to overflow a default worker stack during remote dispatch.
+        let execution = std::pin::pin!(async {
             if continuing {
                 run.continue_interrupted_with_options(sink, approver, turn)
                     .await
@@ -676,7 +679,7 @@ async fn run_model(
                 run.execute_with_approver_and_options(sink, approver, turn)
                     .await
             }
-        };
+        });
         let bounded = async {
             match remaining {
                 Some(remaining) => time::timeout(remaining, execution).await,
