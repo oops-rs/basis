@@ -131,15 +131,45 @@ impl Drop for Outstanding {
     }
 }
 
-struct Call {
-    name: String,
-    arguments: Value,
-    reply: oneshot::Sender<Result<ToolResultContent>>,
+type Call = (String, Value);
+type Answer = Result<ToolResultContent>;
+
+// Promise senders stay on the JavaScript worker. An owner returning a
+// result at a time could wake the worker halfway through a ready batch.
+type Pending = Vec<(Call, oneshot::Sender<Answer>)>;
+
+/// One synchronous stretch of calls crosses the thread boundary together
+/// in both directions. Only the owner can borrow the turn dispatcher.
+struct Batch {
+    calls: Vec<Call>,
+    reply: oneshot::Sender<Vec<Answer>>,
 }
 
-/// Calls a script starts in one synchronous stretch, as `Promise.all` over a
-/// `map` does, reach the owner as one batch so it can run them together.
-type Batch = Vec<Call>;
+/// Distribute the completed batch in one worker poll. QuickJS can run
+/// promise continuations only after we give it control. If the owner goes
+/// away, dropping the waiting senders rejects every pending call.
+async fn dispatch_pending(sender: &mpsc::Sender<Batch>, pending: Pending) {
+    if pending.is_empty() {
+        return;
+    }
+    let (calls, waiting): (Vec<_>, Vec<_>) = pending.into_iter().unzip();
+    let (reply, finished) = oneshot::channel();
+    if sender.send(Batch { calls, reply }).await.is_err() {
+        return;
+    }
+    let Ok(answers) = finished.await else {
+        return;
+    };
+    if answers.len() != waiting.len() {
+        for promise in waiting {
+            let _ = promise.send(Err("tool batch returned the wrong number of results".into()));
+        }
+        return;
+    }
+    for (promise, answer) in waiting.into_iter().zip(answers) {
+        let _ = promise.send(answer);
+    }
+}
 
 /// Runs on a blocking worker because pure JS can spin without yielding.
 /// Only the owning async task drives tool calls. Dropping that task drops its
@@ -192,7 +222,7 @@ async fn run(
         async {
             let tools = Object::new_proto(ctx.clone(), None)?;
             let slots = Arc::new(Semaphore::new(MAX_PENDING_CALLS));
-            let started = Arc::new(Mutex::new(Batch::new()));
+            let started = Arc::new(Mutex::new(Pending::new()));
             for name in names {
                 if name != "code" {
                     tools.set(
@@ -257,7 +287,7 @@ fn tool<'js>(
     ctx: &Ctx<'js>,
     name: String,
     sender: mpsc::Sender<Batch>,
-    started: Arc<Mutex<Batch>>,
+    started: Arc<Mutex<Pending>>,
     slots: Arc<Semaphore>,
     clock: Arc<Clock>,
 ) -> rquickjs::Result<Function<'js>> {
@@ -275,11 +305,11 @@ fn tool<'js>(
             ));
         }
         let (reply, result) = oneshot::channel();
-        started.lock().expect("started calls poisoned").push(Call {
-            name: name.clone(),
-            arguments,
-            reply,
-        });
+        started
+            .lock()
+            .expect("started calls poisoned")
+            .push(((name.clone(), arguments), reply));
+        let name = name.clone();
         let sender = sender.clone();
         let started = started.clone();
         let outstanding = Outstanding::new(clock.clone(), slot);
@@ -287,17 +317,12 @@ fn tool<'js>(
         // call to be polled sends every call started in the same stretch.
         Promise::wrap_future(&ctx.clone(), async move {
             let _outstanding = outstanding;
-            let batch = std::mem::take(&mut *started.lock().expect("started calls poisoned"));
-            if !batch.is_empty() {
-                sender
-                    .send(batch)
-                    .await
-                    .map_err(|_| Exception::throw_message(&ctx, "turn stopped"))?;
-            }
+            let pending = std::mem::take(&mut *started.lock().expect("started calls poisoned"));
+            dispatch_pending(&sender, pending).await;
             let value = result
                 .await
                 .map_err(|_| Exception::throw_message(&ctx, "turn stopped"))?
-                .map_err(|reason| Exception::throw_message(&ctx, &reason))?;
+                .map_err(|reason| Exception::throw_message(&ctx, &format!("{name}: {reason}")))?;
             if value.len() > HEAP_BYTES {
                 return Err(Exception::throw_range(
                     &ctx,

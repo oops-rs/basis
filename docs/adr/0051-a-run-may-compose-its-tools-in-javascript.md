@@ -66,3 +66,11 @@ narrows a child and never widens it. An inherited roster keeps it, and an
 override such as `ToolRoster::only` offers it only when it names `code`, and
 only if the parent's own roster allowed it. A child's script runs on the
 child's turn, so it composes the child's tools under the child's approvals.
+
+Amended 2026-12-21: the dispatcher returns a complete vector of reviewed
+results. Sending separate replies between threads let the JavaScript
+worker resume some promises while the owner was still sending the rest.
+Calls issued by the next round could then arrive in separate batches.
+Each batch now has one reply. The JavaScript worker distributes all results
+in order before returning control to the engine. Each promise keeps its
+own success or error. Mentra still owns execution order and concurrency.

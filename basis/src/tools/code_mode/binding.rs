@@ -63,21 +63,21 @@ impl ToolExecutor for CodeTool {
             .iter()
             .map(|spec| spec.name.clone())
             .collect();
-        let drive = |mut calls: mpsc::Receiver<super::Batch>| async move {
-            while let Some(batch) = calls.recv().await {
-                let (requests, replies): (Vec<_>, Vec<_>) = batch
+        let drive = |mut batches: mpsc::Receiver<super::Batch>| async move {
+            while let Some(batch) = batches.recv().await {
+                let answers = ctx
+                    .invoke_children(batch.calls)
+                    .await
                     .into_iter()
-                    .map(|call| ((call.name.clone(), call.arguments), (call.name, call.reply)))
-                    .unzip();
-                let children = ctx.invoke_children(requests).await;
-                for ((name, reply), child) in replies.into_iter().zip(children) {
-                    let answer = if child.is_error {
-                        Err(format!("{name}: {}", child.content.to_display_string()))
-                    } else {
-                        Ok(child.content)
-                    };
-                    let _ = reply.send(answer);
-                }
+                    .map(|child| {
+                        if child.is_error {
+                            Err(child.content.to_display_string())
+                        } else {
+                            Ok(child.content)
+                        }
+                    })
+                    .collect();
+                let _ = batch.reply.send(answers);
             }
         };
         let result = super::evaluate(source.to_owned(), names, drive, self.script_time).await?;

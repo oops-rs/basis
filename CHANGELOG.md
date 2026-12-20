@@ -41,6 +41,9 @@ discarded messages cannot be reconstructed.
   checkpoint until their next admission.
 - A2A records gain a per-context sequence. Follow-ups serialize within one
   context while starts reserve quota by principal.
+- Code Mode returns each batch of tool results together. Calls started
+  by parallel promise continuations can now stay in the same next batch
+  regardless of thread scheduling.
 - [Explicit host example](basis/examples/explicit_host.rs) runs offline.
 
 ## 0.27.7 — 2026-12-18

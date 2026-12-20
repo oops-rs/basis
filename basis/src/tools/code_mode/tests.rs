@@ -2,22 +2,34 @@ use std::time::Duration;
 
 use mentra::tool::ToolResultContent;
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 
-use super::Result;
+use super::{Batch, Result};
 
 async fn evaluate(
     source: String,
     names: Vec<String>,
-    mut dispatch: impl AsyncFnMut(String, Value) -> Result<ToolResultContent>,
+    dispatch: impl AsyncFnMut(String, Value) -> Result<ToolResultContent>,
 ) -> Result<Value> {
-    let drive = |mut calls: tokio::sync::mpsc::Receiver<super::Batch>| async move {
-        while let Some(batch) = calls.recv().await {
-            for call in batch {
-                let _ = call.reply.send(dispatch(call.name, call.arguments).await);
+    evaluate_with_time(source, names, dispatch, super::SCRIPT_TIME).await
+}
+
+async fn evaluate_with_time(
+    source: String,
+    names: Vec<String>,
+    mut dispatch: impl AsyncFnMut(String, Value) -> Result<ToolResultContent>,
+    script_time: Duration,
+) -> Result<Value> {
+    let drive = |mut batches: mpsc::Receiver<Batch>| async move {
+        while let Some(batch) = batches.recv().await {
+            let mut answers = Vec::new();
+            for (name, arguments) in batch.calls {
+                answers.push(dispatch(name, arguments).await);
             }
+            let _ = batch.reply.send(answers);
         }
     };
-    super::evaluate(source, names, drive, super::SCRIPT_TIME).await
+    super::evaluate(source, names, drive, script_time).await
 }
 
 #[tokio::test]
@@ -135,16 +147,12 @@ async fn returning_with_an_unfinished_call_cannot_report_success() {
 const SLOW_TOOL: Duration = Duration::from_millis(300);
 
 async fn evaluate_with_slow_tool(source: &str, script_time: Duration) -> Result<Value> {
-    super::evaluate(
+    evaluate_with_time(
         source.into(),
         vec!["slow".into()],
-        |mut calls| async move {
-            while let Some(batch) = calls.recv().await {
-                for call in batch {
-                    tokio::time::sleep(SLOW_TOOL).await;
-                    let _ = call.reply.send(Ok(ToolResultContent::text("done")));
-                }
-            }
+        async |_, _| {
+            tokio::time::sleep(SLOW_TOOL).await;
+            Ok(ToolResultContent::text("done"))
         },
         script_time,
     )
@@ -221,20 +229,21 @@ async fn dropping_the_evaluation_drops_a_pending_tool_and_skips_its_continuation
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
+async fn echo_batches(sizes: &mut Vec<usize>, mut batches: mpsc::Receiver<Batch>) {
+    while let Some(batch) = batches.recv().await {
+        sizes.push(batch.calls.len());
+        let mut answers = Vec::new();
+        for (_, arguments) in batch.calls {
+            tokio::task::yield_now().await;
+            answers.push(Ok(ToolResultContent::Structured(arguments)));
+        }
+        let _ = batch.reply.send(answers);
+    }
+}
+
 #[tokio::test]
 async fn calls_started_together_reach_the_owner_as_one_batch() {
-    let sizes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = sizes.clone();
-    let drive = |mut calls: tokio::sync::mpsc::Receiver<super::Batch>| async move {
-        while let Some(batch) = calls.recv().await {
-            seen.lock().unwrap().push(batch.len());
-            for call in batch {
-                let _ = call
-                    .reply
-                    .send(Ok(ToolResultContent::Structured(call.arguments)));
-            }
-        }
-    };
+    let mut sizes = Vec::new();
     let output = super::evaluate(
         r#"
         const first = await tools.echo({n: 0});
@@ -247,11 +256,81 @@ async fn calls_started_together_reach_the_owner_as_one_batch() {
         "#
         .into(),
         vec!["echo".into()],
-        drive,
+        |batches| echo_batches(&mut sizes, batches),
         super::SCRIPT_TIME,
     )
     .await
     .unwrap();
     assert_eq!(output, json!([0, 10, 20, 30]));
-    assert_eq!(*sizes.lock().unwrap(), [1, 3, 3]);
+    assert_eq!(sizes, [1, 3, 3]);
+}
+
+#[tokio::test]
+async fn each_full_width_round_can_start_the_next_together() {
+    let mut sizes = Vec::new();
+    let source = r#"
+        const ids = Array.from({length: WIDTH}, (_, i) => i);
+        return Promise.all(ids.map(async id => {
+            for (let round = 0; round < 32; round++) {
+                const reply = await tools.echo({id, round});
+                if (reply.id !== id || reply.round !== round) throw Error("misrouted reply");
+            }
+            return id;
+        }));
+    "#
+    .replace("WIDTH", &super::MAX_PENDING_CALLS.to_string());
+    let result = super::evaluate(
+        source,
+        vec!["echo".into()],
+        |batches| echo_batches(&mut sizes, batches),
+        super::SCRIPT_TIME,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result,
+        json!((0..super::MAX_PENDING_CALLS).collect::<Vec<_>>())
+    );
+    assert_eq!(sizes, [super::MAX_PENDING_CALLS; 32]);
+}
+
+#[tokio::test]
+async fn a_rejected_call_preserves_its_neighbors_in_the_same_batch() {
+    let result = evaluate(
+        r#"
+        return Promise.all([1,2,3].map(async n => {
+            try { return await tools.lookup({n}); }
+            catch (e) { return e.message; }
+        }));
+        "#
+        .into(),
+        vec!["lookup".into()],
+        async |_, input| {
+            if input["n"] == 2 {
+                Err("denied".into())
+            } else {
+                Ok(ToolResultContent::Structured(input["n"].clone()))
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(result, json!([1, "lookup: denied", 3]));
+}
+
+#[tokio::test]
+async fn an_incomplete_batch_cannot_resolve_the_wrong_promise() {
+    let result = super::evaluate(
+        "return Promise.all([tools.a({}), tools.a({})])".into(),
+        vec!["a".into()],
+        |mut batches| async move {
+            let batch = batches.recv().await.unwrap();
+            let _ = batch
+                .reply
+                .send(vec![Ok(ToolResultContent::text("only one"))]);
+        },
+        super::SCRIPT_TIME,
+    )
+    .await;
+    assert!(result.unwrap_err().contains("wrong number of results"));
 }

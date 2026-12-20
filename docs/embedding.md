@@ -333,8 +333,10 @@ Every invocation starts fresh. Await each call before returning. The dispatcher
 applies the same hooks, approvals and tool budget as direct calls. Calls a
 script starts together, as `Promise.all` over a `map` does, are dispatched as
 the calls of one model response are: adjacent read-only tools run in parallel,
-and every other tool runs alone, in order. A blocking `spawn` is such a tool,
-so a script that wants delegations to overlap starts them with
+and every other tool runs alone, in order. Each batch returns together.
+Every promise receives its own result or error before the next round of
+continuations runs. A blocking `spawn` runs alone, so a script that wants
+delegations to overlap starts them with
 `background: true` and collects them with `wait`, as a direct caller does. The outer call also spends one tool call. A refused
 child rejects its promise. A terminal child result or turn stop ends the
 evaluation. The model receives the selected result and the journal records
