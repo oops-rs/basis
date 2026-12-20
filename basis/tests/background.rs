@@ -41,7 +41,7 @@ struct Seen {
     /// The text of the last user message, for a child's first request and for
     /// the parent's prompt.
     last_text: String,
-    /// The ids of the tool results in the last message, for the parent's
+    /// Results paired with the latest assistant call, for the parent's
     /// round after a `spawn` call.
     tool_results: Vec<(String, String)>,
     /// Every user-side text in the request, for the parent's round after
@@ -50,6 +50,46 @@ struct Seen {
 }
 
 impl Seen {
+    /// Mentra keeps each call adjacent to its result. Delegation records
+    /// can follow the pair. Never answer an older round's call again.
+    fn latest_results(request: &Request<'_>) -> Vec<(String, String)> {
+        let Some(at) = request
+            .messages
+            .iter()
+            .rposition(|m| m.role == Role::Assistant)
+        else {
+            return Vec::new();
+        };
+        let calls: Vec<_> = request.messages[at]
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolUse { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        let results: Vec<_> = request
+            .messages
+            .get(at + 1)
+            .into_iter()
+            .flat_map(|message| &message.content)
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content: ToolResultContent::Text(text),
+                    ..
+                } => Some((tool_use_id.clone(), text.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            results.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            "the next message must answer the latest assistant's calls"
+        );
+        results
+    }
+
     fn result_of(&self, call: &str) -> Option<&str> {
         self.tool_results
             .iter()
@@ -159,22 +199,7 @@ impl basis::Provider for Router {
         let last = request.messages.last();
         let seen = Seen {
             last_text: last.map(|message| message.text()).unwrap_or_default(),
-            tool_results: last
-                .map(|message| {
-                    message
-                        .content
-                        .iter()
-                        .filter_map(|block| match block {
-                            ContentBlock::ToolResult {
-                                tool_use_id,
-                                content: ToolResultContent::Text(text),
-                                ..
-                            } => Some((tool_use_id.clone(), text.clone())),
-                            _ => None,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
+            tool_results: Seen::latest_results(&request),
             all_text: request
                 .messages
                 .iter()
