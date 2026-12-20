@@ -709,6 +709,76 @@ async fn a_run_that_never_calls_the_terminal_tool_produces_no_value() {
 }
 
 #[tokio::test]
+async fn checkpoints_preserve_distinct_identical_inputs_and_report_presence() {
+    let root = workspace();
+    let store = tempfile::tempdir().unwrap();
+    for usage in [
+        None,
+        Some(TokenUsage::default()),
+        Some(TokenUsage {
+            input_tokens: Some(7),
+            output_tokens: Some(3),
+            reasoning_tokens: Some(2),
+            thoughts_tokens: Some(4),
+            cache_read_input_tokens: Some(5),
+            cache_creation_input_tokens: Some(6),
+            ..Default::default()
+        }),
+    ] {
+        let mut provider =
+            ForcedToolProvider::answering(json!({"verdict": "ship", "findings": []}));
+        provider.usage = usage.clone();
+        let ws = basis::Workspace::builder(root.path())
+            .without_discovery()
+            .with_resolved_model(provider.model.clone())
+            .with_runtime_builder(
+                basis::Runtime::builder()
+                    .with_provider_instance(provider)
+                    .with_store_dir(store.path()),
+            )
+            .open()
+            .await
+            .unwrap();
+        let mut run = ws.prepare("").unwrap();
+        assert!(run.turn_accounting().unwrap().is_none());
+        let mut snapshots = Vec::new();
+        for _ in 0..2 {
+            let answer = run
+                .output::<Review, _, _>("same", review_spec(), basis::NullSink, AllowAll)
+                .await
+                .unwrap();
+            let checkpoint = run.turn_accounting().unwrap().unwrap();
+            assert_eq!(checkpoint.usage, usage);
+            let spent = basis::RunSpend::from(&checkpoint);
+            assert_eq!(spent.usage, answer.report.usage);
+            assert_eq!(spent.usage.model_responses, u32::from(usage.is_some()));
+            assert_eq!(spent.tool_calls, 1);
+            snapshots.push(checkpoint);
+        }
+        let agent = run.agent_id().to_string();
+        drop(run);
+        drop(ws);
+        assert_ne!(snapshots[0].turn_id, snapshots[1].turn_id);
+        assert_eq!(
+            basis::store::latest_turn_accounting_in(store.path(), &agent)
+                .unwrap()
+                .as_ref(),
+            snapshots.last()
+        );
+        for _ in 0..2 {
+            for saved in &snapshots {
+                assert_eq!(
+                    basis::store::turn_accounting_in(store.path(), &saved.turn_id)
+                        .unwrap()
+                        .as_ref(),
+                    Some(saved)
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_typed_turn_reports_what_it_spent() {
     let dir = workspace();
     let (_runtime, mut run) = prepared(

@@ -179,6 +179,7 @@ pub use mentra::media;
 pub use mentra::provider_core;
 pub use mentra::{
     BuiltinProvider, ModelSelector, Provider, ProviderRequestOptions, ToolResultPagingConfig,
+    TurnAccounting, TurnId,
 };
 // The attribute both of basis's async traits make an implementor spell:
 // `Approver` and `Interceptor` are `#[async_trait]`, so without this line

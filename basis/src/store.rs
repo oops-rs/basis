@@ -232,6 +232,27 @@ pub fn list_in(dir: &Path, workspace: &Path) -> Result<Vec<PersistedSession>, Ru
     Ok(sessions)
 }
 
+/// Latest logical turn for an agent in a file store. This reads the
+/// runtime checkpoint without opening a workspace or starting a session.
+pub fn latest_turn_accounting_in(
+    dir: &Path,
+    agent_id: &str,
+) -> Result<Option<crate::TurnAccounting>, RunError> {
+    let runtime = enumerating_runtime(&runtime_identifier(dir), store_in(dir)?)?;
+    Ok(runtime.latest_turn_accounting(agent_id)?)
+}
+
+/// Read one logical turn, even after another input or a process restart.
+/// A missing or legacy checkpoint yields `None`. A missing linked charge
+/// is a store error so a caller cannot inadvertently accept a partial sum.
+pub fn turn_accounting_in(
+    dir: &Path,
+    id: &crate::TurnId,
+) -> Result<Option<crate::TurnAccounting>, RunError> {
+    let runtime = enumerating_runtime(&runtime_identifier(dir), store_in(dir)?)?;
+    Ok(runtime.turn_accounting(id)?)
+}
+
 /// Orders conversations the way a person looks for one: the last thing they
 /// touched at the top.
 ///

@@ -110,6 +110,16 @@ impl PreparedRun {
         self.session.agent_id()
     }
 
+    /// Read the cumulative checkpoint for the latest logical turn.
+    ///
+    /// Retain its [`TurnId`](crate::TurnId) to look it up after later turns
+    /// via [`crate::store::turn_accounting_in`]. Repeated reads replace the
+    /// same total. A continued turn includes charges before the interruption.
+    /// This synchronous operation may read the store, including linked children.
+    pub fn turn_accounting(&self) -> Result<Option<crate::TurnAccounting>, RunError> {
+        Ok(self.session.turn_accounting()?)
+    }
+
     /// Working messages for the current branch, including any active summary.
     /// Use [`Self::source_history`] to replay the original exchanges.
     pub fn history(&self) -> &[mentra::Message] {

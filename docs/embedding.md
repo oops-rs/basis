@@ -937,6 +937,21 @@ reduces model context while retaining the source entries on disk.
 Once it saves a new working snapshot, reverting the binary requires restoring
 the backup. Source entries already discarded by an earlier release stay lost.
 
+### Recoverable turn accounting
+
+Use `run.turn_accounting()?` to read the latest logical turn. Keep its
+`turn_id` for later reads with `basis::store::turn_accounting_in(dir, &id)`.
+The file store also supports `basis::store::latest_turn_accounting_in(dir, agent_id)`.
+These synchronous reads can include linked child records. Keep the children
+until you collect the final totals.
+
+A checkpoint replaces the previous reading for its ID. A continuation
+retains earlier charges. `usage: None` means no reported sample. A reported
+zero counts in `usage_samples`. `RunSpend::from(&checkpoint)` maps provider
+fields into Basis budget units and counts accepted tool reservations.
+The live report counts observed tool starts and usage from this invocation.
+Adding it to the checkpoint would double count shared work.
+
 ## Durable, resumable tasks (`basis-tasks`)
 
 Everything above is one run: a `Workspace`, a `RunSpec`, a turn that ends when the model

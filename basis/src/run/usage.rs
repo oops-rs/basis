@@ -159,12 +159,36 @@ impl RunUsage {
 fn is_zero(value: &u32) -> bool {
     *value == 0
 }
-/// Cumulative reported tokens and observed tool starts. A durable host can
-/// apply the same charges as a prepared run via its synchronous agent tap.
+
+/// Cumulative spend. Live observations count tool starts. Conversion from
+/// [`TurnAccounting`](crate::TurnAccounting) counts accepted reservations,
+/// which can precede their tool events. Use one source per logical turn.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunSpend {
     pub usage: RunUsage,
     pub tool_calls: usize,
+}
+
+impl From<&crate::TurnAccounting> for RunSpend {
+    fn from(checkpoint: &crate::TurnAccounting) -> Self {
+        let sample = checkpoint.usage.as_ref();
+        Self {
+            usage: RunUsage {
+                input_tokens: sample.and_then(|u| u.input_tokens).unwrap_or_default(),
+                output_tokens: sample.and_then(|u| u.output_tokens).unwrap_or_default(),
+                cache_read_tokens: sample
+                    .and_then(|u| u.cache_read_input_tokens)
+                    .unwrap_or_default(),
+                cache_creation_tokens: sample
+                    .and_then(|u| u.cache_creation_input_tokens)
+                    .unwrap_or_default(),
+                reasoning_tokens: sample.and_then(|u| u.reasoning_tokens).unwrap_or_default(),
+                thoughts_tokens: sample.and_then(|u| u.thoughts_tokens).unwrap_or_default(),
+                model_responses: u32::try_from(checkpoint.usage_samples).unwrap_or(u32::MAX),
+            },
+            tool_calls: usize::try_from(checkpoint.tool_charges).unwrap_or(usize::MAX),
+        }
+    }
 }
 
 impl RunSpend {
