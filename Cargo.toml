@@ -292,7 +292,10 @@ basis-tasks = { version = "0.27.7", path = "basis-tasks" }
 # result alone, which chat/completions refuses with a 400.
 # 0.38.3 adds `DisposableSubagentTemplate::with_reasoning`, which
 # `ChildSpec::with_reasoning` and `ChildSpec::with_effort` map onto.
-mentra = { version = "0.38.3", default-features = false }
+# 0.39 separates source replay from compacted context and commits turn
+# accounting with responses and tool reservations. Stores written by it
+# need the new reader. Keep the migration notes with the Basis release.
+mentra = { version = "0.39.0", default-features = false }
 
 async-trait = "0.1"
 # ACP carries an image in a prompt as base64; basis's `PromptPart` carries the
