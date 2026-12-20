@@ -46,6 +46,10 @@ Basis is organized into six crates split by dependency weight ([ADR-0011](docs/a
 
 ### 1. Install the CLI
 
+> **Upgrading from 0.27.x or earlier?** Back up the complete data directory
+> and any custom session stores first. After 0.28 saves a working snapshot,
+> rolling back requires restoring the backup. See the [upgrade notes](CHANGELOG.md).
+
 Requires **Rust 1.95 or newer**:
 
 ```sh
@@ -192,13 +196,12 @@ cargo run --locked -p basis --no-default-features --example explicit_host
 
 ### Install the SDK
 
-The basic example works with the published SDK below. For the run-wide
-limits, delivery reports and event schema in this checkout, see the
-[unreleased changes](CHANGELOG.md#unreleased) and use a local path dependency.
+See the [changelog](CHANGELOG.md) for the run-wide limits, delivery reports
+and JSONL schema 4 introduced in 0.28.
 
 ```toml
 [dependencies]
-basis = "0.27.7"
+basis = "0.28.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 

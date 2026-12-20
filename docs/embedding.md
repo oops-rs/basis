@@ -9,12 +9,12 @@ execution, and observation. Mentra provides the agent loop and network clients.
 Protocol servers and terminal rendering live in the adapter crates
 ([ADR-0011](adr/0011-layered-crates.md)).
 
-This guide describes the checkout. To exercise the [unreleased contracts](../CHANGELOG.md#unreleased),
-point your dependency at the SDK directory in a local checkout.
+The [0.28 upgrade notes](../CHANGELOG.md) cover SDK, event schema and
+storage changes. Back up your session stores before the first write.
 
 ```toml
 [dependencies]
-basis = { path = "../basis/basis" }
+basis = "0.28.0"
 ```
 
 | Feature | Default | Effect |
@@ -965,7 +965,7 @@ directly:
 
 ```toml
 [dependencies]
-basis-tasks = { path = "../basis/basis-tasks" }
+basis-tasks = "0.28.0"
 ```
 
 ```rust

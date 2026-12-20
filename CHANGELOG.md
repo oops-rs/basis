@@ -5,10 +5,25 @@ All six crates — `basis`, `basis-host`, `basis-tasks`, `basis-acp`,
 live in `docs/adr/`; this file says what changed for someone upgrading.
 Releases before 0.15.0 are described by their tags and ADRs only.
 
-## Unreleased
+## 0.28.0 — 2026-12-21
 
-Requires Mentra 0.38.3. The SDK and event format have compatibility changes.
+Requires Mentra 0.39.0. The lockfile keeps mentra-provider 0.11.1.
+The SDK and event format have compatibility changes.
 
+**Back up the complete Basis data directory and any custom session stores
+before upgrading.** Finish active work before switching writers. The new
+runtime reads old snapshots. After it saves a working snapshot, older
+binaries require the backup to resume. Earlier usage and previously
+discarded messages cannot be reconstructed.
+
+- Compaction preserves the source conversation. Use
+  `PreparedRun::source_history()` for original messages and `history()` for
+  model context. ACP replay and task recovery follow the source conversation.
+  Volatile sessions no longer create transcript snapshots on disk.
+- `PreparedRun::turn_accounting()` and the `basis::store` accounting readers
+  expose Mentra's cumulative usage and tool reservations for a logical
+  turn. Keep its `TurnId` for later reads. Each snapshot replaces the last
+  reading for that turn, including across a restart.
 - JSONL schema **4** adds `model_budget` to `stopped_by`. Strict decoders
   should handle this value before accepting the new version.
 - `RunSpec` limits now cover all calls on one `PreparedRun`. For a fresh
@@ -21,11 +36,11 @@ Requires Mentra 0.38.3. The SDK and event format have compatibility changes.
   distinguish a final prose answer from a rejected or missing value.
 - Live runs retain their workspace registrations. Drop the runs as well as
   the workspace before reusing a native tool name on the same runtime.
-- Tasks checkpoint input identity and observed spend across reattachment.
-  Old active tasks lack a per-input checkpoint until their next admission.
-  A2A records gain a per-context sequence. Follow-ups serialize within one
-  context while starts reserve quota by principal. Finish active work before
-  downgrading a writer that uses these new records.
+- Tasks checkpoint input identity and reconcile committed charges even
+  after an exit before event delivery. Old active tasks lack a per-input
+  checkpoint until their next admission.
+- A2A records gain a per-context sequence. Follow-ups serialize within one
+  context while starts reserve quota by principal.
 - [Explicit host example](basis/examples/explicit_host.rs) runs offline.
 
 ## 0.27.7 — 2026-12-18
