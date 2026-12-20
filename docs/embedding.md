@@ -923,29 +923,19 @@ since that reason is what the model reads as the call's result.
 
 ## Where the history goes
 
-Conversations are persisted by mentra, and unset, it picks a database keyed by the
-*process's* current directory — not by the workspace you opened. Two knobs say otherwise,
-and the last one called wins:
+The default store is a directory selected from the process working directory.
+Set `RuntimeBuilder::with_store_dir` to choose a durable root for conversations
+and their optional `transcripts/` archives. `with_ephemeral_history` uses an
+in-memory store. Mentra 0.39 skips archives entirely for volatile stores.
 
-```rust
-basis::Runtime::builder().with_store_dir("/var/lib/myapp/history")  // there
-basis::Runtime::builder().with_ephemeral_history()                  // nowhere
-```
+`run.history()` returns the working messages, including active summaries.
+`run.source_history()` iterates the original messages on the selected path.
+`run.text_history()` and ACP session load use the source path. Compaction
+reduces model context while retaining the source entries on disk.
 
-The knobs are the runtime's (ADR-0018): history is a process fact, so a host sharing one
-`Runtime` across workspaces sets it once, and a single-workspace host hands the recipe to
-`WorkspaceBuilder::with_runtime_builder`.
-
-`with_store_dir` keeps this runtime's conversations in a directory you name, and
-`basis::store::list_in` reads them back from it. `with_ephemeral_history` uses an
-in-memory store: resume works for as long as the `Runtime` holding it lives, and nothing
-survives the process — no file, no export, no way to make one durable afterwards, so a host
-that might want that later wants `with_store_dir` now.
-
-Compaction snapshots follow the same answer: `<store_dir>/transcripts`, which is mentra's
-own layout, so relocating the store relocates them. An ephemeral runtime files them under
-the OS temp directory instead — mentra writes a snapshot before it summarizes without
-asking the store, so *nowhere* is not available for that one file.
+**Back up your store before upgrading.** Mentra 0.39 reads older snapshots.
+Once it saves a new working snapshot, reverting the binary requires restoring
+the backup. Source entries already discarded by an earlier release stay lost.
 
 ## Durable, resumable tasks (`basis-tasks`)
 

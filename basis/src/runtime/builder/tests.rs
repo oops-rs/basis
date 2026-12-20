@@ -241,21 +241,9 @@ fn the_default_snapshot_directory_is_the_one_mentra_would_have_used() {
 }
 
 #[test]
-fn an_ephemeral_runtime_keeps_its_snapshots_out_of_the_users_data() {
-    // mentra writes the snapshot before it summarizes and does not ask the
-    // store first — `allows_disk_artifacts` gates tool-output spill, not this —
-    // so "nowhere" is not on offer. The temp directory is: never the user's
-    // data directory, never the workspace, and never shared between two
-    // runtimes that were each promised their own disposable history.
-    let one = offline().build().expect("builds offline");
-    let two = offline().build().expect("builds offline");
-
-    assert!(
-        one.transcripts_dir().starts_with(std::env::temp_dir()),
-        "{}",
-        one.transcripts_dir().display()
-    );
-    assert_ne!(one.transcripts_dir(), two.transcripts_dir());
+fn an_ephemeral_runtime_does_not_allocate_an_archive_directory() {
+    let runtime = offline().build().unwrap();
+    assert!(runtime.transcripts_dir().as_os_str().is_empty());
 }
 
 #[test]

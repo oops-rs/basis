@@ -63,19 +63,12 @@ impl History {
         }
     }
 
-    /// Where compaction files its snapshots for this posture.
-    ///
-    /// The same answer applied to the other thing mentra writes about a
-    /// conversation. Compaction persists a verbatim snapshot before it
-    /// summarizes, and mentra takes the directory for it on the *agent*
-    /// config — where a workspace would otherwise inherit a default keyed by
-    /// the process's cwd, the hazard [`RuntimeBuilder::with_store_dir`] was
-    /// added for. Derived here, beside the store itself, so the two move
-    /// together or not at all.
+    /// The agent config still requires a PathBuf. With a volatile store
+    /// Mentra omits the snapshot destination and ignores this field.
     pub(super) fn transcripts(posture: Option<&Self>) -> PathBuf {
         match posture {
             Some(Self::Directory(dir)) => store::transcripts_in(dir),
-            Some(Self::Ephemeral) => store::volatile_transcripts(),
+            Some(Self::Ephemeral) => PathBuf::default(),
             None => store::default_transcripts(),
         }
     }
@@ -170,12 +163,7 @@ impl RuntimeBuilder {
     /// nothing is written, no tool output is spilled, no directory is
     /// created, and dropping the [`Runtime`](crate::Runtime) takes the history with it.
     ///
-    /// One file is still written, and only if a conversation gets long enough
-    /// to be summarized: mentra persists a compaction snapshot before it
-    /// replaces a prefix of the transcript, and does that without consulting
-    /// the store. basis files those under the operating system's temp
-    /// directory, unique per runtime — never the user's data directory and
-    /// never the workspace.
+    /// Mentra 0.39 also suppresses compaction archives for volatile stores.
     ///
     /// **Nothing survives the process.** While the runtime lives a conversation
     /// behaves as it always does — [`Workspace::resume`](crate::Workspace::resume)

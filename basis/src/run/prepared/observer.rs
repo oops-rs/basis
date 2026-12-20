@@ -68,7 +68,12 @@ impl Facts {
                 if self.committed
                     && !self.attempted
                     && options.ended_early().is_none()
-                    && let Some(message) = session.history().last()
+                    && let Some(message) = session
+                        .replay()
+                        .items()
+                        .iter()
+                        .rev()
+                        .find_map(|item| item.message.as_ref())
                     && message.role == Role::Assistant
                     && !message
                         .content

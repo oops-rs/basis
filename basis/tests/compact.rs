@@ -47,6 +47,9 @@ async fn compacting_a_conversation_reports_what_it_replaced_on_the_stream() {
         .await
         .expect("the scripted turn runs");
 
+    let original = run.text_history().collect::<Vec<_>>();
+    let answers = run.answered_turns();
+    let before = run.history().to_vec();
     let mut sink = CollectingSink::default();
     let compacted = run
         .compact(Some("hold on to the migration plan"), &mut sink)
@@ -63,6 +66,16 @@ async fn compacting_a_conversation_reports_what_it_replaced_on_the_stream() {
         run.history().len(),
         "the reported length has to be the transcript the next turn will send"
     );
+
+    assert_ne!(run.history(), before, "the model sees a compacted context");
+    assert_eq!(run.text_history().collect::<Vec<_>>(), original);
+    assert_eq!(run.answered_turns(), answers);
+    let id = run.agent_id().to_string();
+    drop(run);
+    let run = workspace.resume(&id, "").unwrap();
+    assert_eq!(run.text_history().collect::<Vec<_>>(), original);
+    assert_eq!(run.answered_turns(), answers);
+    assert_ne!(run.history(), before);
 
     // Both events, in mentra's own order — the same pair its in-turn mapping
     // produces from one `ContextCompacted`, so a client cannot tell an
@@ -95,6 +108,40 @@ async fn compacting_a_conversation_reports_what_it_replaced_on_the_stream() {
         2,
         "no usage was reported, so nothing else may appear: {events:?}"
     );
+}
+
+#[tokio::test]
+async fn a_volatile_store_compacts_without_an_archive() {
+    let endpoint = ScriptedEndpoint::start();
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::builder()
+        .with_provider(BuiltinProvider::OpenAI)
+        .with_api_key("test-key")
+        .with_base_url(&endpoint.base_url)
+        .with_model(ModelSelector::Id("test-model".into()))
+        .with_ephemeral_history();
+    let workspace = offline(dir.path())
+        .with_runtime_builder(runtime)
+        .open()
+        .await
+        .unwrap();
+    let mut run = workspace.prepare("hello").unwrap();
+    run.execute_with_approver(basis::NullSink, AllowAll)
+        .await
+        .unwrap();
+    let archived = Arc::new(Mutex::new(Vec::new()));
+    let seen = archived.clone();
+    let _tap = run.register_agent_event_tap(move |event| {
+        if let basis::AgentEvent::ContextCompacted { details } = event {
+            seen.lock().unwrap().push(details.transcript_path.clone());
+        }
+    });
+    run.compact(None, &mut basis::NullSink)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(*archived.lock().unwrap(), [None]);
+    assert_eq!(run.answered_turns(), 1);
 }
 
 #[tokio::test]

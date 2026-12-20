@@ -110,67 +110,41 @@ impl PreparedRun {
         self.session.agent_id()
     }
 
-    /// The committed conversation so far, oldest first.
+    /// Working messages for the current branch, including any active summary.
+    /// Use [`Self::source_history`] to replay the original exchanges.
     pub fn history(&self) -> &[mentra::Message] {
         self.session.history()
     }
 
-    /// This run's committed conversation as runtime roles plus assembled text.
-    ///
-    /// Narrower than [`history`](Self::history): only the two chat roles a host
-    /// commonly needs, and only the assembled text each one said. Unknown roles
-    /// stay in `history()` for callers that want the full transcript.
-    pub fn text_history(&self) -> impl DoubleEndedIterator<Item = (Role, String)> + '_ {
-        self.session.history().iter().filter_map(history_text)
+    /// Original messages on the selected path, oldest first. Compaction
+    /// changes the model's view without inserting a summary into this path.
+    pub fn source_history(&self) -> impl DoubleEndedIterator<Item = &mentra::Message> {
+        self.session
+            .replay()
+            .items()
+            .iter()
+            .filter_map(|entry| entry.message.as_ref())
     }
 
-    /// How many of the assistant's turns this run's history has committed.
-    ///
-    /// The count, not the presence: a session resumed with `--continue` or
-    /// `--session` arrives with answers already on it, and "has this run
-    /// answered yet" is only a question a count can settle against a
-    /// watermark taken earlier — one taken right after mint, before anything
-    /// was asked, tells a caller recovering from a crash mid-turn whether the
-    /// last committed message is the crashed turn's own answer or one it
-    /// inherited.
-    ///
-    /// The fact [`history`](Self::history) alone does not expose: reading it
-    /// off `history()` directly means matching on `mentra::Role`, which pulls
-    /// a host into a dependency on mentra's own type for a question basis can
-    /// just answer. This is the narrower of the two fixes — it settles
-    /// exactly that one count rather than growing `history()`'s element type
-    /// a role of basis's own, which a caller wanting the *text* of a message
-    /// still would not need.
+    /// Chat text on the source path, for clients replaying a conversation.
+    pub fn text_history(&self) -> impl DoubleEndedIterator<Item = (Role, String)> + '_ {
+        self.source_history().filter_map(history_text)
+    }
+
+    /// Count committed assistant messages on the source path. A message
+    /// containing tool calls is counted even if the turn is interrupted.
     pub fn answered_turns(&self) -> usize {
-        self.session
-            .history()
-            .iter()
-            .filter(|message| matches!(message.role, Role::Assistant))
+        self.source_history()
+            .filter(|m| m.role == Role::Assistant)
             .count()
     }
 
-    /// The newest assistant text this run's history has committed, if any.
-    ///
-    /// The text [`answered_turns`](Self::answered_turns) only counts. A host
-    /// recovering from a crash mid-turn asks two questions in sequence — did
-    /// the recorded prompt already get answered, and *what was the answer* —
-    /// and both are questions about `mentra::Role` that basis can settle
-    /// without pulling the caller into matching on it (ADR-0003: the
-    /// in-process Rust consumer is what the API is judged by; `basis-tasks`
-    /// carried a whole `mentra` dependency for this one match before this
-    /// existed).
-    ///
-    /// `None` when nothing has answered yet, which a fresh run and a resumed
-    /// conversation with no assistant turn both are. Owned rather than
-    /// borrowed because the text is assembled from the message's parts, not
-    /// stored as one string.
+    /// Text of the latest committed assistant message on the source path.
     pub fn last_assistant_text(&self) -> Option<String> {
-        self.session
-            .history()
-            .iter()
+        self.source_history()
             .rev()
-            .find(|message| matches!(message.role, Role::Assistant))
-            .map(|message| message.text())
+            .find(|m| m.role == Role::Assistant)
+            .map(|m| m.text())
     }
 
     /// This run's model's context window, when it is known.

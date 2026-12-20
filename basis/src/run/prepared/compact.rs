@@ -86,7 +86,7 @@ pub struct Compacted {
     /// How many were kept verbatim: the continuation tail, and whatever recent
     /// user text mentra's `preserve_recent_user_tokens` protected.
     pub preserved_items: usize,
-    /// What the transcript is now — the length the next turn will send.
+    /// Length of the working context after compaction. The source path remains intact.
     pub transcript_len: usize,
     /// How many concrete facts — file paths, command outcomes — the pass
     /// pulled out of the discarded prefix to carry forward by name.

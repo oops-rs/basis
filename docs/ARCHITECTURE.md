@@ -569,19 +569,13 @@ flowchart LR
   still decides whether it is offered. The evaluator yields computed
   arguments to mentra's active turn dispatcher. Child calls keep their own approvals,
   events and budget charges. Their reviewed values are local to the script until it returns.
-- **Sessions**: an ACP session *is* a mentra agent — basis uses the persisted agent id as the
-  protocol's session id, so `session/load` is mentra's `Runtime::resume_session` and basis
-  stores no mapping of its own (ADR-0007). A session outlives a turn, which is what makes
-  conversation and resume possible at all; compaction wires to context-pressure events. Which
-  conversations belong to *this* workspace is a tag mentra keeps on each row, and
-  `WorkspaceBuilder::open` is where basis sets it — until it did, `session/list` filtered on a
-  tag basis never wrote and so returned nothing, whatever had been persisted. Since ADR-0018
-  that holds for a workspace on its own private runtime, which is every `Workspace::open`
-  and every path the binary takes; mentra fixes the tag per runtime at build time, so rows
-  minted on a *shared* runtime carry `"basis:runtime"` and stay out of the per-workspace lists
-  until a per-session override lands upstream. Where the rows live is the caller's to say,
-  on the runtime that owns them: `RuntimeBuilder::with_store_dir` names a directory, and
-  `with_ephemeral_history` says nowhere and takes an in-memory store instead.
+- **Sessions** (ADR-0007, [ADR-0057](adr/0057-source-history-and-durable-accounting.md)).
+  The ACP session ID is the persisted Mentra agent ID. The workspace restates
+  its identity and policy on resume. ACP and durable recovery read the original
+  selected path through `source_history()`. Model context estimates and
+  compaction counts use the working projection from `history()`.
+  The runtime can archive source transcripts beside a durable store. Volatile
+  stores create no such archives.
 - **The mentra/basis split**: anything a *different* harness could also
   want — session branching, compaction lifecycle, hook points, MCP client — belongs in mentra.
   basis keeps conventions and protocol: AGENTS.md/skills/template discovery, ACP mapping, the

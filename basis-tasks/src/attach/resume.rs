@@ -109,7 +109,7 @@ pub(super) fn recover(
             }
             // A changed leaf can also be a tool result at a graceful stop.
             // Only the final entry can answer this input.
-            match run.history().last() {
+            match run.source_history().next_back() {
                 Some(message) if message.role == Role::Assistant => {
                     complete(paths, meta, input.clone(), message.text(), None)
                 }
