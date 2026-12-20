@@ -4,6 +4,7 @@
 
 use basis::{Bound, PreparedRun, runtime::Role};
 
+use super::meter;
 use crate::{
     data_dir::AgentPaths,
     inbox,
@@ -38,6 +39,7 @@ pub(super) fn begin(
     meta.turn = Some(TurnCheckpoint::Driving {
         input: input.clone(),
         before: position(run),
+        baseline: meter::admit(meta, run, continuing)?,
         continuing,
     });
     meta.updated_ms = now_ms();
@@ -97,6 +99,7 @@ pub(super) fn recover(
             input,
             before,
             continuing,
+            ..
         }) => {
             let moved = *before != position(run);
             if run.has_interrupted_turn() && (moved || *continuing) {

@@ -279,6 +279,13 @@ pub(crate) enum TaskInput {
     Message(String),
 }
 
+/// Snapshot before a new input. A continuation retains the same baseline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TurnBaseline {
+    pub preceding: Option<basis::TurnId>,
+    pub spent: basis::RunSpend,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub(crate) enum TurnCheckpoint {
@@ -287,6 +294,9 @@ pub(crate) enum TurnCheckpoint {
         /// Mentra's opaque transcript leaf at admission, absent on an empty history.
         before: Option<String>,
         continuing: bool,
+        /// Absent for legacy admissions that predate runtime accounting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        baseline: Option<TurnBaseline>,
     },
     Answered {
         input: TaskInput,
@@ -342,7 +352,7 @@ pub(crate) struct TaskMeta {
     /// capped ([`MAX_EVENTS_BYTES`]) long before anyone asks.
     #[serde(default)]
     pub usage: RunUsage,
-    /// Observed starts survive reattachment even when the turn is incomplete.
+    /// Accepted reservations survive reattachment even on an incomplete turn.
     #[serde(default)]
     pub tool_calls: usize,
     pub deadline_at_ms: Option<u64>,

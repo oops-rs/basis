@@ -1,6 +1,7 @@
 # 0055 — A durable task checkpoints the identity of each input
 
 > Status: Accepted. Refines ADR-0019, ADR-0022 and ADR-0032.
+> [ADR-0057](0057-source-history-and-durable-accounting.md) updates the source of durable spend.
 
 ## Context
 

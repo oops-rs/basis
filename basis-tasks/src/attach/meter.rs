@@ -1,64 +1,73 @@
-//! The tap accumulates charges in memory. The attach driver alone writes
-//! task metadata on its blocking thread. Watching a cumulative snapshot
-//! allows multiple charges to share one write without losing a sample.
+//! Task total = spend before admission + this turn’s checkpoint (ADR-0057).
+//! One admission can outlive multiple processes. Mentra persists charges
+//! before notifying observers. The driver never adds events to that total.
 
-use basis::{AgentEventTapGuard, PreparedRun, RunSpend};
-use tokio::sync::watch;
+use basis::{PreparedRun, RunSpend, TurnAccounting};
 
 use crate::{
-    data_dir::AgentPaths,
-    state::{TaskMeta, now_ms, save_meta},
+    data_dir::DataDir,
+    state::{TaskMeta, TurnBaseline, TurnCheckpoint},
 };
 
-pub(super) struct Meter {
-    latest: watch::Receiver<RunSpend>,
-    tap: AgentEventTapGuard,
-}
-
-impl Meter {
-    pub(super) fn start(run: &PreparedRun, baseline: RunSpend) -> Self {
-        let (charges, latest) = watch::channel(baseline);
-        let tap = run.register_agent_event_tap(move |event| {
-            if let Some(charge) = RunSpend::charge(event) {
-                charges.send_modify(|total| *total = total.plus(charge));
-            }
-        });
-        Self { latest, tap }
-    }
-
-    /// All exits, including host stop and deadline, flush after unregistering
-    /// the tap. Never hold a watch borrow across a filesystem operation.
-    pub(super) async fn drive<F: Future>(
-        mut self,
-        paths: &AgentPaths,
-        meta: &mut TaskMeta,
-        turn: F,
-    ) -> Result<F::Output, String> {
-        tokio::pin!(turn);
-        let result = loop {
-            tokio::select! {
-                biased;
-                Ok(()) = self.latest.changed() => checkpoint(&mut self.latest, paths, meta)?,
-                result = &mut turn => break result,
-            }
-        };
-        drop(self.tap);
-        checkpoint(&mut self.latest, paths, meta)?;
-        Ok(result)
+fn baseline(meta: &TaskMeta) -> Option<&TurnBaseline> {
+    match &meta.turn {
+        Some(TurnCheckpoint::Driving { baseline, .. }) => baseline.as_ref(),
+        _ => None,
     }
 }
 
-fn checkpoint(
-    latest: &mut watch::Receiver<RunSpend>,
-    paths: &AgentPaths,
-    meta: &mut TaskMeta,
-) -> Result<(), String> {
-    let spent = *latest.borrow_and_update();
-    if spent != meta.spend() {
-        meta.usage = spent.usage;
-        meta.tool_calls = spent.tool_calls;
-        meta.updated_ms = now_ms();
-        save_meta(paths, meta)?;
+pub(super) fn admit(
+    meta: &TaskMeta,
+    run: &PreparedRun,
+    continuing: bool,
+) -> Result<Option<TurnBaseline>, String> {
+    if continuing {
+        return Ok(baseline(meta).cloned());
+    }
+    let preceding = run
+        .turn_accounting()
+        .map_err(|e| e.to_string())?
+        .map(|c| c.turn_id);
+    Ok(Some(TurnBaseline {
+        preceding,
+        spent: meta.spend(),
+    }))
+}
+
+/// Until the runtime selects a new turn, the head can still belong to
+/// another task on this conversation. Keep any previously saved spend.
+fn reconcile(meta: &mut TaskMeta, current: Option<&TurnAccounting>) {
+    if let (Some(base), Some(current)) = (baseline(meta), current)
+        && Some(&current.turn_id) != base.preceding.as_ref()
+    {
+        replace(meta, base.spent.plus(RunSpend::from(current)));
+    }
+}
+
+fn replace(meta: &mut TaskMeta, total: RunSpend) {
+    meta.usage = total.usage;
+    meta.tool_calls = total.tool_calls;
+}
+
+/// Under the conversation lock. The caller saves the reconciled values
+/// together with its next decision, even when it settles without a model.
+pub(super) fn restore(data: &DataDir, key: &str, meta: &mut TaskMeta) -> Result<(), String> {
+    if baseline(meta).is_some() {
+        let current = basis::store::latest_turn_accounting_in(&data.store_dir(key), &meta.agent_id)
+            .map_err(|e| e.to_string())?;
+        reconcile(meta, current.as_ref());
+    }
+    Ok(())
+}
+
+pub(super) fn finish(meta: &mut TaskMeta, run: &PreparedRun) -> Result<(), String> {
+    if baseline(meta).is_some() {
+        let current = run.turn_accounting().map_err(|e| e.to_string())?;
+        reconcile(meta, current.as_ref());
+    } else {
+        // Only a legacy interrupted input can lack a baseline. Its
+        // continuation is always the first call on a newly resumed run.
+        replace(meta, meta.spend().plus(run.spend()));
     }
     Ok(())
 }

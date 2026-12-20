@@ -994,12 +994,13 @@ from the transcript and does not replay that call itself
 ([ADR-0032](adr/0032-an-interrupted-turn-is-continued.md),
 [ADR-0055](adr/0055-durable-input-checkpoints.md)).
 
-The driver checkpoints reported usage and observed tool starts independently
-of the capped progress journal. Recovery counts the last durable snapshot.
-A process exit before a charge has been reported and checkpointed can leave
-an incomplete total. Use provider records for billing. Active tasks written
-before input checkpoints use their original recovery policy until the next
-admission.
+The driver uses [Mentra's committed turn totals](#recoverable-turn-accounting)
+before recording an outcome and when reattaching. A process can exit before
+a usage event reaches the host without losing that committed charge.
+Continuing a task keeps the remaining allowance. Starting a new task on
+an existing conversation gives that task its own allowance. A legacy task
+keeps its recorded usage. A pre-upgrade interruption cannot reveal missing
+historical charges. Use provider records for billing.
 
 Three knobs exist for a host that drives tasks on someone else's behalf, as `basis-a2a` does:
 

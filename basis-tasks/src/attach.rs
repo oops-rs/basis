@@ -429,7 +429,12 @@ pub(crate) async fn drive(
                 let (key, _) = valid_task_handle(task)
                     .ok_or_else(|| format!("malformed task handle {task}"))?;
                 match try_conversation(data, key, &agent_id)? {
-                    Some(_conversation) => run_model(data, task, &paths, &mut meta, ctx).await?,
+                    Some(_conversation) => {
+                        // Reconcile before any exit, including cancel and deadline
+                        // paths that never open a workspace or contact a provider.
+                        meter::restore(data, key, &mut meta)?;
+                        run_model(data, task, &paths, &mut meta, ctx).await?
+                    }
                     None => return Ok(None),
                 }
             }
@@ -648,7 +653,14 @@ async fn run_model(
             TaskInput::Message(id) => Some(inbox::claim(paths, id)?),
         };
 
+        // The durable task owns the total across attaches. Narrow each
+        // invocation to what remains after committed charges, exactly once.
         let mut turn = TurnOptions::default().with_cancel(cancellation.clone());
+        turn.bounds = meta.spend().remaining(basis::Bounds {
+            deadline: None,
+            tool_budget: meta.options.tool_budget,
+            token_budget: meta.options.token_budget,
+        });
         // The recorded instant itself, not what was left of it a moment ago:
         // a relative deadline re-anchored at turn start drifts later by
         // however long the turn took to start, and a task reached over A2A
@@ -665,43 +677,41 @@ async fn run_model(
             log: Arc::clone(&events),
             ctx: ctx.clone(),
         };
-        let meter = meter::Meter::start(&run, meta.spend());
-        // Keep one copy of the SDK turn in this frame. Passing it by value
-        // through timeout, select and metering multiplies the future size
-        // enough to overflow a default worker stack during remote dispatch.
-        let execution = std::pin::pin!(async {
-            if continuing {
-                run.continue_interrupted_with_options(sink, approver, turn)
-                    .await
-            } else if let Some(body) = message {
-                run.send_with_options(body, sink, approver, turn).await
-            } else {
-                run.execute_with_approver_and_options(sink, approver, turn)
-                    .await
-            }
-        });
-        let bounded = async {
-            match remaining {
-                Some(remaining) => time::timeout(remaining, execution).await,
-                None => Ok(execution.await),
-            }
-        };
-        // Host shutdown leaves input identity and observed spend in place,
-        // with no terminal decision. A later attach reconciles the turn.
-        // A cancel marker cuts the turn short too: a task asked to stop
-        // should not finish an hour-long tool round first, and an A2A
-        // caller's `CancelTask` expects the task it gets back to say
-        // CANCELED. The turn is cancelled, not dropped, so mentra unwinds it
-        // and the outcome below — an error, or a success that won the race —
-        // is read with the marker set, which settles it as cancelled.
-        let cancelled = async {
-            while !cancel_requested(paths) {
-                time::sleep(CANCEL_POLL).await;
-            }
-            cancellation.cancel();
-            std::future::pending::<()>().await
-        };
-        let driving = async {
+        let report = {
+            // Pin once. Passing the SDK future by value through timeout and
+            // select can overflow a default worker stack in remote dispatch.
+            let execution = std::pin::pin!(async {
+                if continuing {
+                    run.continue_interrupted_with_options(sink, approver, turn)
+                        .await
+                } else if let Some(body) = message {
+                    run.send_with_options(body, sink, approver, turn).await
+                } else {
+                    run.execute_with_approver_and_options(sink, approver, turn)
+                        .await
+                }
+            });
+            let bounded = async {
+                match remaining {
+                    Some(remaining) => time::timeout(remaining, execution).await,
+                    None => Ok(execution.await),
+                }
+            };
+            // Host shutdown leaves input identity and committed spend in place,
+            // with no terminal decision. A later attach reconciles the turn.
+            // A cancel marker cuts the turn short too: a task asked to stop
+            // should not finish an hour-long tool round first, and an A2A
+            // caller's `CancelTask` expects the task it gets back to say
+            // CANCELED. The turn is cancelled, not dropped, so mentra unwinds it
+            // and the outcome below — an error, or a success that won the race —
+            // is read with the marker set, which settles it as cancelled.
+            let cancelled = async {
+                while !cancel_requested(paths) {
+                    time::sleep(CANCEL_POLL).await;
+                }
+                cancellation.cancel();
+                std::future::pending::<()>().await
+            };
             tokio::select! {
                 biased;
                 () = ctx.stopping() => {
@@ -712,13 +722,9 @@ async fn run_model(
                 () = cancelled => unreachable!("the cancel watch never finishes"),
             }
         };
-        let report = match meter.drive(paths, meta, driving).await {
-            Ok(report) => report,
-            Err(error) => {
-                cancellation.cancel();
-                return record_failure(paths, meta, error, None);
-            }
-        };
+        // Drop the execution future before sampling. Read errors leave the
+        // admission intact for a later attach to retry the same snapshot.
+        meter::finish(meta, &run)?;
         let Some(report) = report else {
             return yielded(paths, meta);
         };
@@ -743,8 +749,6 @@ async fn run_model(
                 return record_failure(paths, meta, error.to_string(), error.stopped_by());
             }
         };
-        // The driver already checkpointed observed charges. Adding report.usage here
-        // would count it twice, including on the resume path.
         let stopped_by = report.stopped_by;
         let recorded = match report.outcome {
             RunOutcome::Error { .. } if ctx.is_stopping() => return yielded(paths, meta),
@@ -986,13 +990,6 @@ fn run_parts(
     if let Some(effort) = options.effort {
         spec = spec.with_effort(effort);
     }
-    // The run subtracts this attach's charges. Subtract earlier attaches
-    // exactly once here. The absolute task deadline travels on every call.
-    spec.bounds = meta.spend().remaining(basis::Bounds {
-        deadline: None,
-        tool_budget: options.tool_budget,
-        token_budget: options.token_budget,
-    });
     // Stated on the run rather than on the workspace, so they hold whether
     // this attach mints the conversation or resumes one another task began:
     // a resume restates what its run states (`Workspace::resume`).

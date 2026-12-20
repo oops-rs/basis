@@ -108,7 +108,7 @@ async fn restoring_the_position_distinguishes_a_rollback_from_a_committed_answer
 }
 
 #[tokio::test]
-async fn the_tap_can_coalesce_charges_but_only_the_driver_writes_metadata() {
+async fn repeated_reads_and_continuations_replace_the_same_turn_total() {
     let (dir, data) = data();
     let task = handle(1);
     let paths = record(&data, &task, None, true, None);
@@ -136,22 +136,26 @@ async fn the_tap_can_coalesce_charges_but_only_the_driver_writes_metadata() {
     .unwrap();
     let mut meta = load_meta(&paths).unwrap();
     meta.tool_calls = 5;
-    save_meta(&paths, &meta).unwrap();
-    let meter = meter::Meter::start(&run, meta.spend());
-    // Hold back the writer for the entire turn. Both charges must reach it
-    // even though the observer can only see the final snapshot.
+    resume::begin(&paths, &mut meta, &run, &TaskInput::Prompt, false).unwrap();
     let report = run
         .execute_with_approver(basis::NullSink, AllowAll)
         .await
         .unwrap();
     assert_eq!(report.tool_calls, 2);
     assert_eq!(load_meta(&paths).unwrap().tool_calls, 5);
-    meter
-        .drive(&paths, &mut meta, std::future::ready(()))
-        .await
-        .unwrap();
-    assert_eq!(load_meta(&paths).unwrap().tool_calls, 7);
-    assert_eq!(meta.tool_calls, 7);
+    for _ in 0..2 {
+        meter::finish(&mut meta, &run).unwrap();
+        assert_eq!(meta.tool_calls, 7);
+        resume::begin(&paths, &mut meta, &run, &TaskInput::Prompt, true).unwrap();
+        meta = load_meta(&paths).unwrap();
+    }
+
+    // A new task on an old conversation has not made a call. It must
+    // neither inherit the preceding reservations nor count them twice.
+    meta.tool_calls = 0;
+    resume::begin(&paths, &mut meta, &run, &TaskInput::Prompt, false).unwrap();
+    meter::finish(&mut meta, &run).unwrap();
+    assert_eq!(meta.tool_calls, 0);
 }
 
 #[tokio::test]
@@ -672,3 +676,5 @@ async fn a_durable_rule_still_answers_where_the_task_would_have_allowed() {
         "and it must answer without asking, or the seed was never really live"
     );
 }
+
+mod accounting;

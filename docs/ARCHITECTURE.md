@@ -89,7 +89,7 @@ loop without the subprocess: [`basis/examples/watch.rs`](../basis/examples/watch
 A completed turn reports any limit that stopped it in `RunReport::stopped_by`
 and `run_finished.stopped_by`. The CLI exits `3` for a reached execution
 limit. `RunReport::usage` and `run_finished.usage` cover the turn. A durable
-task's terminal record carries cumulative observed usage. Operators supply
+task's terminal record carries cumulative reported usage. Operators supply
 their own pricing.
 
 `list` and the two continuation flags are the shell's way back into a durable conversation.
@@ -165,10 +165,15 @@ object and are released when their last owner drops. The A2A watch stays
 scoped to the workspace. `with_workspace` provides optional access to the
 full open (ADR-0054).
 
-The synchronous tap accumulates usage and tool starts in memory. The durable
-driver checkpoints the latest total under its attach lock and flushes it on
-turn exit. On reattach the new run starts with the remaining task
-allowance. The capped presentation journal never participates in accounting.
+[ADR-0057](adr/0057-source-history-and-durable-accounting.md) separates the
+live report from durable accounting. Before each new input the task records
+its total so far and the preceding Mentra turn ID. A continuation retains
+that baseline. The task reconciles committed usage and accepted tool
+reservations when the invocation ends and again under the conversation lock
+on reattachment, before cancellation or expiry can settle it. A new turn ID
+contributes its current total once, even when an event was lost. Each call
+receives the task's remaining allowance. The capped progress journal plays
+no part in accounting.
 
 A prepared run accumulates reported spend across its turns. `RunSpec` limits
 the whole run. `TurnOptions` narrows a single turn. The earlier deadline wins,
