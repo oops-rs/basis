@@ -715,9 +715,7 @@ async fn every_tool_result_the_model_read_is_still_in_front_of_it() {
     }
 }
 
-/// A workspace that opens without contacting anything: an explicit model id
-/// short-circuits resolution, discovery is off so nothing on the machine
-/// running this can move an assertion, and the base URL is a closed port.
+/// A host provider, pinned model and disabled discovery isolate the fixture.
 fn offline(path: &Path) -> WorkspaceBuilder {
     Workspace::builder(path)
         .with_runtime_builder(

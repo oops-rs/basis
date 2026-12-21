@@ -120,15 +120,7 @@ pub struct RuntimeBuilder {
     /// [`base_url`](Self::base_url) is set; a provider preset carries its own
     /// wire and this cannot override it.
     wire: Wire,
-    /// Which builtin file tools the model is offered
-    /// ([`with_file_tools`](Self::with_file_tools)).
-    ///
-    /// A plain value rather than an `Option` — the opposite ruling to
-    /// [`responses_transport`](Self::responses_transport) above, because basis
-    /// has an opinion here that it does not have there: the default is
-    /// [`FileToolProfile::Split`], not mentra's `Batched`, so *unsaid* and
-    /// *mentra's default* are different answers and there is nothing for a
-    /// `None` to mean. The chain states it unconditionally.
+    /// Split editors when compiled in, otherwise no bundled file tools.
     file_tools: FileToolProfile,
     /// The executors this runtime routes `!@<name>` commands to (ADR-0021).
     /// Names are validated at [`build`](Self::build) rather than here, which
@@ -284,7 +276,9 @@ impl Default for RuntimeBuilder {
 
 impl RuntimeBuilder {
     /// Which builtin file tools this runtime offers the model.
-    /// [`FileToolProfile::Split`] by default, which is not mentra's default.
+    /// Defaults to [`FileToolProfile::Split`] with `builtin-files`, and
+    /// [`FileToolProfile::None`] otherwise. Selecting a profile that is
+    /// unavailable in the linked Mentra build fails at build time.
     ///
     /// **The roster is the model's API, and this is the one place basis writes
     /// it.** mentra's `Batched` profile registers a single `files` tool whose
@@ -695,12 +689,7 @@ impl RuntimeBuilder {
             // which filters on this — finds nothing, whatever was persisted.
             .with_runtime_identifier(identifier)
             .with_policy(policy)
-            // Which file tools the model is offered. Stated unconditionally
-            // because basis's default differs from mentra's: `Split` puts the
-            // six names models are trained on where a nine-variant `oneOf`
-            // used to be, and is the only profile carrying `glob` and `grep`'s
-            // own knobs (see `with_file_tools`). A host that needs the old
-            // roster back says so and gets it here.
+            // The selected roster belongs to Basis, even in a mixed Cargo graph.
             .with_file_tools(self.file_tools)
             // Without an authorizer mentra allows every call unconditionally,
             // and no permission request can ever be raised — so the gate goes

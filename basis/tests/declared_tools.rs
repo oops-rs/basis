@@ -14,8 +14,8 @@
 //! inventing a Windows script per case would test the fixture rather than the
 //! wrapper.
 //!
-//! No network: the workspace tests open against a closed port with an explicit
-//! model id, and the runtime tests drive mentra's mock.
+//! Workspace tests supply a local provider and an explicit model ID.
+//! Runtime tests use Mentra’s mock.
 
 use std::{
     os::unix::fs::PermissionsExt,

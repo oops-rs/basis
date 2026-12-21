@@ -53,15 +53,14 @@
 //! - **`code-mode`** (opt-in) lets a host offer `code` to an individual run
 //!   with `RunProfile::with_code_mode()`. Scripts compose that run's tools
 //!   through Mentra's dispatcher (ADR-0051).
-//! - **`mcp`** (default) enables Basis discovery and registration of MCP
-//!   servers. Mentra still includes its client when this binding is off.
-//! - **`responses-websocket`** enables Mentra’s optional Responses transport.
-//! - **`a2a`** (default) — `.basis/a2a.json` discovery and the A2A binding
-//!   (ADR-0028): each named remote agent reachable from `spawn` as
-//!   `@<agent> <task>` (ADR-0029), through mentra's A2A client, from a set a
-//!   host can reload or watch while it runs (ADR-0031). Built without
-//!   it, the crate names no agents, and mentra's client and the `a2a-lf` wire
-//!   types drop out of the tree with it, because mentra gates them too.
+//! - `http-providers` enables presets, configured HTTP endpoints and rings.
+//! - `builtin-files` enables the split and batched editor profiles.
+//! - `mcp` and `a2a` each enable discovery and the corresponding client.
+//! - `responses-websocket` and `responses-zstd` are opt-in and enable
+//!   `http-providers`.
+//!
+//! With defaults disabled, call [`RuntimeBuilder::with_provider_instance`]
+//! to supply a model. The embedded host example uses this configuration.
 
 #[cfg(feature = "a2a")]
 pub mod a2a;

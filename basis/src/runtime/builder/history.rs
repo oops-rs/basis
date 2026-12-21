@@ -33,68 +33,22 @@ impl History {
 }
 
 impl RuntimeBuilder {
-    /// Keeps this runtime's conversations in `dir` rather than in the
-    /// machine-wide default.
+    /// Choose the file store for this runtime. The default directory is
+    /// derived from the process working directory. Set this explicitly to
+    /// keep independent workspaces in separate roots.
     ///
-    /// Unset, mentra chooses, and what it chooses is keyed by the **process's
-    /// current directory** rather than by any workspace basis opened — so a host
-    /// that opens two workspaces from one place writes both histories to one
-    /// place, and a test suite writes into the user's real data directory
-    /// whatever temp directory it opened. Two callers want to say
-    /// otherwise: a host that keeps basis's history inside its own application
-    /// data, and a test that wants no persistent side effect at all. Both are
-    /// asking the same question — *where* — so that is what this takes.
-    /// [`with_ephemeral_history`](Self::with_ephemeral_history) answers it with
-    /// *nowhere*, and is the last word between the two: whichever was called
-    /// last decides.
+    /// Building initializes `dir`. The record, working snapshot, transcript
+    /// and leaf live in `agents/<id>/`. Rules and run events live beside
+    /// `agents/`. Compaction archives and remote conversation references
+    /// follow this root. [`crate::store::list_in`] can read it without
+    /// starting a runtime or creating files.
     ///
-    /// # What lands in the directory
+    /// A legacy `runtime.sqlite` from Basis 0.6 causes [`Self::build`] to
+    /// return [`RunError::LegacyStore`]. Keep using the old version to read
+    /// that history or choose a new directory for new work.
     ///
-    /// `dir` **is** the store's root, and since 0.7 what fills it is plain
-    /// files, no database (ADR-0023): `agents/<id>/` holding an `agent.json`,
-    /// a `state.json`, a `transcript.jsonl` and a `leaf`, plus a `rules.json`
-    /// and a `runs.jsonl` beside them — mentra's own file-store layout,
-    /// readable with `grep` and `jq`. Compaction snapshots go in a
-    /// `transcripts/` sibling under the same root, so this one call moves
-    /// both or neither. Nothing is created until the first write, and
-    /// pointing this at
-    /// [`store::default_directory`](crate::store::default_directory) is
-    /// exactly the default. [`store::list_in`](crate::store::list_in) is how
-    /// the same conversations are read back, and it is pointed at the same
-    /// directory.
-    ///
-    /// # A directory from basis 0.6 is refused, not adopted
-    ///
-    /// basis ≤0.6 kept conversations in a `runtime.sqlite` in this same
-    /// directory, and this build neither links SQLite nor migrates
-    /// (ADR-0023's E2 precedent). Naming a directory that still holds one
-    /// fails [`build`](Self::build) with
-    /// [`RunError::LegacyStore`](crate::RunError::LegacyStore) rather than
-    /// starting an empty store beside it, which would read as every
-    /// conversation having vanished. The ways forward are in the message:
-    /// basis 0.6 to continue an old conversation, or this knob pointed
-    /// somewhere fresh — `BASIS_DATA_DIR` for the CLI — to start new work.
-    ///
-    /// # Not the store itself
-    ///
-    /// Though mentra's `RuntimeBuilder::with_store` would take one.
-    /// `RuntimeStore` is a composition of nine traits, and under the
-    /// rule written on [`CancellationToken`](crate::CancellationToken) — every
-    /// mentra type basis's surface makes a caller *name*, basis re-exports — that
-    /// shape would cost the re-export of all nine plus the record types they
-    /// pass. What it would buy is reachable without it: between this and
-    /// [`with_ephemeral_history`](Self::with_ephemeral_history) a caller
-    /// already picks durable-here or nowhere-at-all without naming a mentra
-    /// type. A caller that genuinely wants its own backend still has one, on
-    /// [`Runtime::mentra_runtime`](crate::Runtime::mentra_runtime)'s side of the bargain: build the mentra
-    /// runtime and drive it directly.
-    ///
-    /// Deliberately not a per-run knob: a run describes an invocation, and
-    /// where a machine keeps its history is not something an invocation
-    /// decides. A one-shot caller that needs it opens the
-    /// [`Workspace`](crate::Workspace) itself and hands
-    /// [`WorkspaceBuilder::with_runtime_builder`](crate::WorkspaceBuilder::with_runtime_builder)
-    /// a recipe, which is the documented migration path.
+    /// The last call to this method or [`Self::with_ephemeral_history`]
+    /// determines the history backend.
     pub fn with_store_dir(self, dir: impl Into<PathBuf>) -> Self {
         Self {
             history: Some(History::Directory(dir.into())),

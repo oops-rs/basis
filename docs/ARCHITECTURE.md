@@ -184,7 +184,8 @@ view. Selecting a different pool would detach the run's accounting and is
 refused. `PreparedRun::spend` includes observed work on failed turns.
 
 Event schema 4 includes `model_budget` in `stopped_by` for the SDK's per-turn
-model request limit. Retries count. The CLI exposes deadline, tool and token
+model request limit. Failed attempts, transient retries, in-run compaction
+and overflow resends count. The CLI exposes deadline, tool and token
 limits. A preflight refusal can be classified via `RunError::stopped_by`.
 
 Both typed entry points use one reserved terminal tool and one validation
@@ -353,11 +354,12 @@ flowchart LR
   sess --> rt
 ```
 
-- **Six crates share one version.** `basis` is the SDK over Mentra. It keeps
-  provider clients even with default features disabled. The `mcp` feature
-  gates discovery and binding in Basis. The `a2a` feature also gates Mentra's
-  A2A client. The optional `responses-websocket` feature selects support for
-  a client transport. `basis-host` shares policy and session facilities,
+- **Six crates share one version.** `basis` uses the shared Mentra
+  `Provider` contract. The model HTTP adapters, bundled editors, MCP and A2A
+  can be enabled separately. Responses WebSocket and Zstd are opt-in.
+  [ADR 0058](adr/0058-provider-and-store-boundaries.md) describes how a host
+  supplies its own model, how direct inspection avoids runtime startup and
+  how Basis pins durable history to the file backend. `basis-host` shares policy and session facilities,
   `basis-tasks` drives durable work, `basis-acp` serves editors and
   `basis-a2a` serves agents over HTTP. `basis-cli` binds them together and
   owns the terminal and ACP WebSocket bridge.
@@ -883,6 +885,8 @@ reads the same string ([ADR-0021](adr/0021-a-command-names-where-it-runs.md)).
 
 ### Hooks: the `files` → split-tools migration
 
+This section applies when `builtin-files` is enabled, as it is by default.
+
 Same shape, same silence. An entry scoped `"tools": ["files"]` no longer fires, because the
 model is now offered mentra's split file tools — `read`, `ls`, `grep`, `glob`, `write`,
 `edit` — instead of one batched `files`. Nothing errors; the hook simply never runs again.
@@ -963,7 +967,7 @@ shared runtime are neither offered it nor able to reach it by name. Its name is 
 same ledger a declared tool's is, which is what makes the two refuse each other rather than
 silently overwrite.
 
-### Parsimony: an unadopted tree, a target setter, two hidden seams
+### Retired APIs and provider registration
 
 Three smaller removals from the same pass, none ADR-scale on its own, recorded together
 because a caller upgrading past this point needs the whole list at once.
@@ -977,18 +981,10 @@ below) — the one builder method that ever populated the command-target routing
 test-only, zero production callers. `RunError::CommandTarget` and the name validation
 behind it stay, dormant, until a registration seam returns.
 
-**Gone from the generated docs, not from the API.** `RuntimeBuilder::with_provider_instance`
-and `RuntimeBuilder::with_wire` gain `#[doc(hidden)]`, the same demotion
-`basis::run::prepare_with_session` already carries. Neither call compiles any differently and a
-caller that already had one keeps it unchanged; what changes is that neither appears in
-generated documentation or a new caller's autocomplete. Unlike `with_command_target`, whose own
-doc named no host still wanting it, both of these read as the intended seam for a host bringing
-its own provider or a custom Responses gateway — no production caller has needed one yet, but
-neither doc disclaims itself as legacy, so demotion rather than removal.
-
-Nothing here had an adopted caller to migrate, so there is no replacement to reach for. If a
-host ever needs the transcript tree or named command targets again, the next breaking release
-is the first place either could plausibly return.
+**Provider registration in 0.29.** `RuntimeBuilder::with_provider_instance`
+is the public registration method for all model implementations.
+`RuntimeBuilder::with_wire` remains available for configuring compatible
+endpoints. See [ADR 0058](adr/0058-provider-and-store-boundaries.md).
 
 ### Parsimony: four spellings of a turn, two spellings of reasoning
 

@@ -9,24 +9,30 @@ execution, and observation. Mentra provides the agent loop and network clients.
 Protocol servers and terminal rendering live in the adapter crates
 ([ADR-0011](adr/0011-layered-crates.md)).
 
-The [0.28 upgrade notes](../CHANGELOG.md) cover SDK, event schema and
+The [0.29 upgrade notes](../CHANGELOG.md) cover SDK, event schema and
 storage changes. Back up your session stores before the first write.
 
 ```toml
 [dependencies]
-basis = "0.28.0"
+basis = "0.29.0"
 ```
 
 | Feature | Default | Effect |
 |---|---|---|
-| `mcp` | on | Discovers and registers MCP tools. Mentra still includes the underlying client when disabled. |
+| `http-providers` | on | Enables configured model endpoints, presets and gateway rings. |
+| `builtin-files` | on | Enables split and batched file tools. |
+| `mcp` | on | Enables discovery and Mentra's MCP client. |
 | `a2a` | on | Adds A2A configuration, reload and the client adapter. Peer resolution remains available without it. |
 | `code-mode` | off | Compiles the JavaScript evaluator. Each run also needs `RunProfile::with_code_mode()`. |
 | `responses-websocket` | off | Enables the Responses WebSocket client. |
+| `responses-zstd` | off | Enables Zstd request compression for Responses. |
 
-Use `default-features = false` to omit both default bindings. Cargo unifies
-features across dependencies, so other crates in your application may enable
-them again.
+Use `default-features = false` and `with_provider_instance` for an embedded
+model. If you previously disabled defaults for a configured endpoint, enable
+`http-providers` and `builtin-files` to retain the former model and editor
+surfaces. Both Responses options enable `http-providers`. Cargo combines
+features across dependencies. Check your final tree with `cargo tree -e features`.
+Disabling editors leaves workspace access checks available to host tools.
 
 ## Choose the source of context
 
@@ -91,11 +97,12 @@ Three more verbs act on the conversation rather than on a turn. `run.set_name(�
 — mentra fixes a name at creation, which is before anyone knows what the conversation will
 be about, so a host that mints one per topic would otherwise offer a list of identical
 placeholders. `basis::store::list(&workspace)` is that list, most recently used first, each
-entry carrying `created_at` and `updated_at` as epoch seconds. And
-`basis::store::forget(agent_id)` removes one for good — the record and its memory both, so
-nothing is left that `resume` would refuse. Deleting one that is not there is not an error;
-deleting one a live `PreparedRun` still holds is, in effect, undone, because the run writes
-its row back on its next persist.
+entry carrying `created_at` and `updated_at` as epoch seconds. Listing and
+accounting read the store directly and leave an absent store untouched.
+`basis::store::forget(agent_id)` requires exclusive ownership. Release the
+prepared run and let background work finish before deleting. If a writer
+still owns the conversation, the operation returns a lease error and keeps
+its rules and remote history intact. Deleting an absent record succeeds.
 
 `run.effort()` reads what the *session* is set to rather than what this handle was last
 told, so a picker drawn from it shows the level a repository's `config.json` chose at mint
@@ -145,7 +152,8 @@ A relative run deadline starts with the first admitted turn. Time between
 turns counts. `run.spend()` reports cumulative usage and tool starts since
 prepare or resume. `report.usage` and `report.tool_calls` cover one turn.
 To reset an allowance on each turn, supply it only on `TurnOptions`. A
-model request limit counts retries. A turn may narrow its configured pool
+model request limit counts failed attempts, retries, applied or failed
+summary requests and post-compaction resends. A turn may narrow its configured pool
 with `with_token_allowance`. A different pool gives `DifferentBudgetPool`.
 
 `report.stopped_by` names a deadline, tool, model or token limit. A token
@@ -221,15 +229,14 @@ A strict embedding host can turn Basis's conventions into explicit inputs instea
 depending on ambient repository or home files
 ([ADR-0024](adr/0024-host-defined-runtime-contracts.md)). The consume/rebuild API was retired
 ([ADR-0026](adr/0026-the-rebuild-half-of-reuse-is-deferred.md)), so a pooling host opens a fresh
-workspace per checkout with the posture below. For a one-shot private runtime, the builder
-accepts a provider-core implementation directly;
-a retained concrete Responses provider clone shares the registered session used for connection
-prewarm. `ToolResultPolicy::unlimited()` separately pins unlimited bytes and physical lines with no
-spill:
+workspace per checkout with the posture below. The builder accepts a host implementation, a configured Mentra
+adapter or a session scope through one method. A retained Responses clone
+can warm the shared endpoint connection. Each agent owns its conversation
+state. The example also turns off disk history and output limits.
 
 ```rust
 let runtime_recipe = basis::Runtime::builder()
-    .with_registered_provider(provider.clone())
+    .with_provider_instance(provider.clone())
     .with_tool_result_policy(basis::ToolResultPolicy::unlimited())
     .with_ephemeral_history();
 ```
@@ -928,14 +935,16 @@ since that reason is what the model reads as the call's result.
 The default store is a directory selected from the process working directory.
 Set `RuntimeBuilder::with_store_dir` to choose a durable root for conversations
 and their optional `transcripts/` archives. `with_ephemeral_history` uses an
-in-memory store. Mentra 0.39 skips archives entirely for volatile stores.
+in-memory store with no archives. Basis explicitly selects its file backend
+even if another dependency enables SQLite for Mentra.
 
 `run.history()` returns the working messages, including active summaries.
 `run.source_history()` iterates the original messages on the selected path.
 `run.text_history()` and ACP session load use the source path. Compaction
 reduces model context while retaining the source entries on disk.
 
-**Back up your store before upgrading.** Mentra 0.39 reads older snapshots.
+**Back up your store before upgrading.** Stop older writers first.
+Mentra 0.40 reads earlier snapshots.
 Once it saves a new working snapshot, reverting the binary requires restoring
 the backup. Source entries already discarded by an earlier release stay lost.
 
@@ -967,7 +976,7 @@ directly:
 
 ```toml
 [dependencies]
-basis-tasks = "0.28.0"
+basis-tasks = "0.29.0"
 ```
 
 ```rust

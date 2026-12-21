@@ -196,12 +196,12 @@ cargo run --locked -p basis --no-default-features --example explicit_host
 
 ### Install the SDK
 
-See the [changelog](CHANGELOG.md) for the run-wide limits, delivery reports
-and JSONL schema 4 introduced in 0.28.
+The [0.29 upgrade notes](CHANGELOG.md) cover provider registration, Cargo
+features and conversation ownership. JSONL stays at schema 4.
 
 ```toml
 [dependencies]
-basis = "0.28.0"
+basis = "0.29.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -250,9 +250,20 @@ println!("{}", second_turn.final_message.unwrap_or_default());
 
 ### Feature Flags
 
-- **`code-mode`** (opt-in) lets an SDK host offer JavaScript tool calls to an individual run with `RunProfile::with_code_mode()`. See [Code Mode in the SDK](docs/embedding.md#code-mode-for-one-run).
-- **`mcp`** (*default*): Model Context Protocol support (`.mcp.json` discovery and client connections). Disabling this feature removes Basis discovery and registration. Mentra still includes its MCP client.
-- **`a2a`** (*default*): Agent-to-Agent client support (`.basis/a2a.json` discovery and remote delegation).
+For an embedded model and host tools use
+`basis = { version = "0.29.0", default-features = false }` and
+`Runtime::builder().with_provider_instance(provider)`.
+The [offline example](basis/examples/explicit_host.rs) runs in this configuration.
+
+| Feature | Default | Capability |
+| --- | --- | --- |
+| `http-providers` | yes | Model presets, compatible endpoints and gateway rings |
+| `builtin-files` | yes | Split file tools and optional batched profiles |
+| `mcp` | yes | MCP discovery, registration and Mentra client |
+| `a2a` | yes | A2A discovery, client and delegation |
+| `responses-websocket` | no | WebSocket transport for Responses |
+| `responses-zstd` | no | Zstd compression of Responses requests |
+| `code-mode` | no | JavaScript tool composition on opted-in runs |
 
 See the [Embedding Guide](docs/embedding.md) and [Runnable Examples](basis/examples/) for advanced patterns including custom approvers, event taps, and shared runtime pools.
 

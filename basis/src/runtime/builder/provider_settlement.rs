@@ -11,11 +11,7 @@ use {
     mentra::provider_core::{AuthScheme, responses, responses::ResponsesProvider},
 };
 
-/// Where the provider a runtime runs on came from: an instance the host
-/// constructed, a ring of gateways basis builds members for, or basis's
-/// resolution over the enum, the base URL and the environment. [`settle`]
-/// decides which; [`assemble`] is what each answer does to mentra's builder
-/// chain.
+/// A host instance or the single configuration selected before assembly.
 pub(super) enum ProviderSource {
     Host(Arc<dyn Provider>),
     /// The members are built at assembly, in `wire`, under `provider`'s id —
@@ -30,30 +26,10 @@ pub(super) enum ProviderSource {
     Resolved(provider::ProviderChoice),
 }
 
-/// Settles which provider this runtime runs on, refusing an ambiguous
-/// statement before anything is resolved or assembled.
-///
-/// A host-supplied instance is an answer
-/// rather than a preference: with one present, resolution — and with it the
-/// environment — is skipped entirely, and `provider`/`base_url`/`api_key`/
-/// `gateway_ring` set beside it are each refused by name with
-/// [`provider::ProviderError::AmbiguousProviderSource`], whichever was set. A
-/// silent priority here would be a `with_provider` that silently stopped
-/// meaning anything, so this checks all four before choosing either path
-/// rather than letting one win quietly.
-///
-/// A gateway ring is the same kind of answer for the *endpoint* question, so
-/// `base_url` and `api_key` are refused beside it — but `provider` is not: a
-/// ring is several base URLs, and a base URL reads `with_provider` for the id
-/// to file its models under. The ring reads it for the same reason.
-///
-/// With neither an instance nor a ring in code, a ring said in data takes
-/// the endpoint question next — the config file's `gateways`, then
-/// `BASIS_GATEWAYS` — unless the code stated a base URL, which outranks both
-/// as an explicit call outranks a file. The ring keeps whatever policy and
-/// observer the code stated. A key from
-/// [`with_api_key`](super::RuntimeBuilder::with_api_key) beside one is refused
-/// as it is beside a ring in code: it would belong to no member.
+/// A host instance bypasses environment and credential lookup. An explicit
+/// URL, provider, key or gateway conflicts with that instance. Otherwise a
+/// gateway ring uses the selected provider ID and carries its own keys.
+/// Configured endpoints take precedence over environment settings.
 pub(super) fn settle(
     answers: Answers,
     lookup: &dyn Fn(&str) -> Option<String>,
