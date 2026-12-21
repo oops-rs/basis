@@ -1,18 +1,5 @@
-//! Where this runtime's conversations go — the store-posture half of
-//! [`RuntimeBuilder`](super::RuntimeBuilder).
-//!
-//! One question, *where*, with three answers: a directory the caller names,
-//! nowhere at all, and unsaid. [`History`] is that question as a type, and
-//! the two builder methods below are the only things that set it — which is
-//! what makes "whichever was called last decides" a property of one field
-//! rather than a rule two flags have to keep between them.
-//!
-//! Split out of `builder.rs` as its own responsibility rather than for line
-//! count: everything about a store posture is here, including the two
-//! derivations `build` reaches for — which store to open (and the refusal
-//! that comes with opening one, see [`store::store_in`]) and where the
-//! compaction snapshots that belong beside it go. A reader asking "what does
-//! basis do with the history knobs" reads one file.
+//! Resolve the history directory before provider discovery. Every durable
+//! conversation and all its auxiliary paths share this one chosen root.
 
 use std::path::{Path, PathBuf};
 
@@ -22,12 +9,8 @@ use crate::{error::RunError, store};
 
 use super::RuntimeBuilder;
 
-/// What a caller said about where this runtime's conversations go.
-///
-/// One field rather than a directory beside a flag, so that the two knobs which
-/// set it cannot both be in force: whichever was called last is the one that is
-/// read, and there is no state in which they disagree. `None` is *unsaid* —
-/// mentra chooses, which is neither of these.
+/// The caller can select a directory or volatile history. Leaving the
+/// setting absent uses the default Basis directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum History {
     /// [`RuntimeBuilder::with_store_dir`]: kept in this directory.
@@ -38,50 +21,13 @@ pub(crate) enum History {
 }
 
 impl History {
-    /// The durable store this posture opens, or `None` when the posture is
-    /// not a durable one.
-    ///
-    /// Fallible because opening a file store is what refuses a directory
-    /// still holding a basis ≤0.6 database ([`store::store_in`]), and
-    /// [`RuntimeBuilder::build`] calls this first — before the credential is
-    /// even looked up — so an upgrade trips over the most fundamental fact
-    /// about its data before anything else can fail for a smaller reason.
-    ///
-    /// The unsaid case still opens the directory mentra would have chosen
-    /// and drops the result: what is being asked there is whether that
-    /// directory is usable at all, since it is where a 0.6 host that named
-    /// none kept its history, while mentra's builder goes on picking its own
-    /// default.
+    /// Basis owns the storage format. Cargo can enable SQLite through a
+    /// sibling dependency without changing which store the SDK reads.
     pub(super) fn open(posture: Option<&Self>) -> Result<Option<FileRuntimeStore>, RunError> {
         match posture {
-            Some(Self::Directory(dir)) => Ok(Some(store::store_in(dir)?)),
+            Some(Self::Directory(dir)) => store::store_in(dir).map(Some),
             Some(Self::Ephemeral) => Ok(None),
-            None => {
-                store::store_in(&store::default_directory())?;
-                Ok(None)
-            }
-        }
-    }
-
-    /// The agent config still requires a PathBuf. With a volatile store
-    /// Mentra omits the snapshot destination and ignores this field.
-    pub(super) fn transcripts(posture: Option<&Self>) -> PathBuf {
-        match posture {
-            Some(Self::Directory(dir)) => store::transcripts_in(dir),
-            Some(Self::Ephemeral) => PathBuf::default(),
-            None => store::default_transcripts(),
-        }
-    }
-
-    /// Where sessions remember their remote conversations (ADR-0029 §5) —
-    /// beside the store, for the transcripts' reason — or `None` for a runtime
-    /// whose history is kept nowhere: a conversation that cannot be resumed
-    /// has nothing to pick back up, so its record stays in memory.
-    pub(super) fn remote_conversations(posture: Option<&Self>) -> Option<PathBuf> {
-        match posture {
-            Some(Self::Directory(dir)) => Some(store::remote_conversations_in(dir)),
-            Some(Self::Ephemeral) => None,
-            None => Some(store::remote_conversations_in(&store::default_directory())),
+            None => store::store_in(&store::default_directory()).map(Some),
         }
     }
 }

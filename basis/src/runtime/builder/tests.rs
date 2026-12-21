@@ -222,26 +222,19 @@ fn a_relocated_store_takes_the_compaction_snapshots_with_it() {
 }
 
 #[test]
-fn the_default_snapshot_directory_is_the_one_mentra_would_have_used() {
-    // Relocation, not a second scheme: a runtime that said nothing must land
-    // where it always did, or an upgrade would strand every transcript already
-    // written.
-    let built = RuntimeBuilder::default()
-        .with_provider_instance(StubProvider)
-        .build();
-
-    match built {
-        Ok(runtime) => assert_eq!(
-            runtime.transcripts_dir(),
-            store::default_directory().join("transcripts")
-        ),
-        // A machine that ran basis 0.6 has a database in exactly that
-        // directory, and the guard refuses it by name -- which is the same
-        // derivation the `Ok` arm asserts, reached from the other side.
-        Err(crate::RunError::LegacyStore { dir }) => {
-            assert_eq!(dir, store::default_directory());
+fn the_default_history_selects_the_file_store_used_by_listing() {
+    // Resolve without creating files in the developer's home directory.
+    let expected = store::default_directory();
+    match History::open(RuntimeBuilder::default().history.as_ref()) {
+        Ok(Some(file)) => {
+            assert_eq!(file.root(), expected);
+            assert_eq!(
+                store::transcripts_in(file.root()),
+                expected.join("transcripts")
+            );
         }
-        Err(other) => panic!("builds offline: {other}"),
+        Err(crate::RunError::LegacyStore { dir }) => assert_eq!(dir, expected),
+        _ => panic!("default history must select a file store"),
     }
 }
 

@@ -394,15 +394,6 @@ pub(crate) fn remote_conversations_in(dir: &Path) -> PathBuf {
     dir.join(REMOTE_CONVERSATIONS_DIRNAME)
 }
 
-/// Where they go when nobody said where the history lives.
-///
-/// Keyed by the process's current directory, like the store beside it — the
-/// hazard `with_store_dir` exists to answer, left in place for the caller that
-/// has not asked.
-pub(crate) fn default_transcripts() -> PathBuf {
-    transcripts_in(&default_directory())
-}
-
 /// The directory mentra keeps basis's conversations in, for a caller that wants
 /// to say where the history lives.
 ///

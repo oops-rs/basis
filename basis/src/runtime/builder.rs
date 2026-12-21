@@ -636,7 +636,10 @@ impl RuntimeBuilder {
         // in the environment, this needs a decision about the data.
         // `History::open` has the rest.
         let history = History::open(self.history.as_ref())?;
-        let ephemeral_history = matches!(self.history.as_ref(), Some(History::Ephemeral));
+        let root = history.as_ref().map(|store| store.root());
+        let ephemeral_history = root.is_none();
+        let transcripts = root.map(store::transcripts_in).unwrap_or_default();
+        let remote_conversations = root.map(store::remote_conversations_in);
 
         // Before anything is resolved or assembled, because a name that cannot
         // be routed on is a configuration mistake and not a runtime condition.
@@ -754,22 +757,10 @@ impl RuntimeBuilder {
             None => builder,
         };
 
-        // Left alone unless the caller said something, because mentra's default
-        // is a real store a host may already have history in — moving it, or
-        // dropping it on the floor, is a thing to be asked for and never a
-        // thing to happen by upgrade. `history` is the store opened above,
-        // already past the legacy-database refusal.
-        let builder = match (history, &self.history) {
-            (Some(store), _) => builder.with_store(store),
-            (None, Some(History::Ephemeral)) => builder.with_store(store::volatile()),
-            (None, _) => builder,
+        let builder = match history {
+            Some(store) => builder.with_store(store),
+            None => builder.with_store(store::volatile()),
         };
-
-        // The same posture applied to the other thing mentra writes about a
-        // conversation, derived beside the store it belongs next to so
-        // `with_store_dir` moves both or neither — `History::transcripts`.
-        let transcripts = History::transcripts(self.history.as_ref());
-        let remote_conversations = History::remote_conversations(self.history.as_ref());
 
         // A base URL is the only place the wire is a question: a preset
         // carries the one its vendor speaks, and an instance *is* its wire —
