@@ -106,7 +106,7 @@
 use std::path::{Path, PathBuf};
 
 use mentra::{
-    BuiltinProvider, Runtime,
+    AgentStore,
     runtime::{FileRuntimeStore, PermissionRuleStore, VolatileRuntimeStore},
 };
 
@@ -215,7 +215,8 @@ pub fn list(workspace: &Path) -> Result<Vec<PersistedSession>, RunError> {
 pub fn list_in(dir: &Path, workspace: &Path) -> Result<Vec<PersistedSession>, RunError> {
     let identifier = runtime_identifier(workspace);
 
-    let mut sessions: Vec<PersistedSession> = enumerating_runtime(&identifier, store_in(dir)?)?
+    let mut sessions: Vec<PersistedSession> = store_in(dir)?
+        .reader()
         .list_persisted_agents(&identifier)?
         .into_iter()
         .filter(|agent| !agent.is_teammate)
@@ -238,8 +239,7 @@ pub fn latest_turn_accounting_in(
     dir: &Path,
     agent_id: &str,
 ) -> Result<Option<crate::TurnAccounting>, RunError> {
-    let runtime = enumerating_runtime(&runtime_identifier(dir), store_in(dir)?)?;
-    Ok(runtime.latest_turn_accounting(agent_id)?)
+    Ok(store_in(dir)?.reader().latest_turn_accounting(agent_id)?)
 }
 
 /// Read one logical turn, even after another input or a process restart.
@@ -249,8 +249,7 @@ pub fn turn_accounting_in(
     dir: &Path,
     id: &crate::TurnId,
 ) -> Result<Option<crate::TurnAccounting>, RunError> {
-    let runtime = enumerating_runtime(&runtime_identifier(dir), store_in(dir)?)?;
-    Ok(runtime.turn_accounting(id)?)
+    Ok(store_in(dir)?.reader().turn_accounting(id)?)
 }
 
 /// Orders conversations the way a person looks for one: the last thing they
@@ -302,10 +301,9 @@ fn by_recency(sessions: &mut [PersistedSession]) {
 /// that means "one of mine" takes the id from [`list`] for its own workspace,
 /// which is where a client got it anyway.
 ///
-/// **A live conversation is not stopped by this.** mentra deletes rows; an
-/// agent still in memory keeps running and writes its row back on its next
-/// persist. A caller holding a [`PreparedRun`](crate::PreparedRun) on this id
-/// must drop it first, or the row returns.
+/// Mentra refuses deletion while the writer is live. Drop the last
+/// [`PreparedRun`](crate::PreparedRun) and let its background work finish
+/// before forgetting this conversation.
 pub fn forget(agent_id: &str) -> Result<(), RunError> {
     forget_in(&default_directory(), agent_id)
 }
@@ -318,48 +316,11 @@ pub fn forget(agent_id: &str) -> Result<(), RunError> {
 /// and nothing here can guess which one a caller chose.
 pub fn forget_in(dir: &Path, agent_id: &str) -> Result<(), RunError> {
     let store = store_in(dir)?;
-    // A clone of one file store shares its in-process lock, so the clear
-    // below mutates through the same concurrency boundary the runtime's
-    // deletion does. That boundary used to be narrower than it looked: a
-    // *live workspace* on the same root holds its own independently
-    // constructed store, and before mentra 0.27 two independent stores on one
-    // root were outside its concurrency contract — so a forget racing a live
-    // session's remembered answer could lose one side's write. mentra 0.27
-    // closed that: `FileRuntimeStore` now serializes every `rules.json`
-    // read-modify-replace behind a stable advisory `rules.lock`, so
-    // independently constructed stores and cooperating processes alike
-    // cannot silently overwrite one another's rows (mentra#50). basis adds no
-    // locking of its own over a boundary upstream now owns end to end.
-    let rules = store.clone();
-
-    // The identifier tags rows on write and filters them on `list_agents_by_
-    // runtime`; deletion is keyed by id alone, so what is passed here cannot
-    // change which conversation goes. It is still derived rather than invented,
-    // so nothing in this module opens a store under a tag no workspace uses.
-    enumerating_runtime(&runtime_identifier(dir), store)?.delete_agent(agent_id)?;
-
-    // mentra 0.27 made `delete_agent` clean up after itself for the session
-    // scope (mentra#51): it now also removes that agent's durable
-    // session-scoped rows in the same operation, sibling, project, and global
-    // rules preserved by design — the right default for a deletion whose
-    // caller only ever names one agent. Forgetting is a wider promise than
-    // that, though: it means every row this conversation *wrote*, whatever
-    // its scope — a host-seeded Global rule keeps answering prompts
-    // store-wide after its writer is gone, which is worse than a dead Session
-    // row ever was, and #51 leaves project- and global-scope rows alone on
-    // purpose. mentra's creator-oriented `clear_rules` still deletes by
-    // writer id regardless of scope, which is exactly that wider reading, and
-    // it stays: correctness across every scope a conversation could have
-    // written to is worth more than the redundant rewrite this now costs in
-    // the common case (an agent with no project/global rules) — mentra's
-    // `clear_rules` always performs one full `rules.json` read, filter, and
-    // atomic replace, unconditionally, whether or not anything is actually
-    // removed (unlike `clear_scope`, which reports and skips the write when
-    // nothing changed). There is no cheaper existence check available
-    // without reading the same file basis would then be reimplementing the
-    // upstream read against, so this pays that cost every time rather than
-    // risk a leftover Global rule outliving the conversation that wrote it.
-    rules.clear_rules(agent_id)?;
+    // A busy writer must leave rules and remote work intact. Mentra
+    // acquires the writer claim and removes session rules. Basis also
+    // forgets project and global rules authored by this conversation.
+    store.delete_agent(agent_id)?;
+    store.clear_rules(agent_id)?;
 
     // The conversation's record of remote work it handed off is a row it
     // wrote, too; it goes with the rest. Absent is the ordinary case.
@@ -367,32 +328,6 @@ pub fn forget_in(dir: &Path, agent_id: &str) -> Result<(), RunError> {
         .map_err(|(path, source)| RunError::Forget { path, source })?;
 
     Ok(())
-}
-
-/// A runtime that exists only to reach the store.
-///
-/// Reading or removing a persisted agent needs a `Runtime`, and
-/// `RuntimeBuilder::build` refuses to produce one with an empty provider
-/// registry — so a provider is registered to satisfy the builder, with a
-/// placeholder key. Nothing here resolves a model or reaches the network:
-/// listing reads the store's files and deleting removes some, and the runtime
-/// is dropped as soon as it has. Requiring a real credential to touch local
-/// records would make `session/list` and `session/delete` fail for a reason
-/// that has nothing to do with either.
-///
-/// The store is passed in — built by the caller through [`store_in`], so this
-/// and [`RuntimeBuilder::with_store_dir`](crate::RuntimeBuilder::with_store_dir)
-/// read and write one file, and a caller that also mutates the store directly
-/// ([`forget_in`]'s rule clear) can clone the same instance rather than
-/// constructing a second one outside the backend's concurrency boundary. The
-/// identifier is the other thing that has to agree, and it comes from
-/// [`runtime_identifier`] on both sides.
-fn enumerating_runtime(identifier: &str, store: FileRuntimeStore) -> Result<Runtime, RunError> {
-    Ok(Runtime::empty_builder()
-        .with_runtime_identifier(identifier.to_string())
-        .with_store(store)
-        .with_provider(BuiltinProvider::OpenAI, "unused-for-listing")
-        .build()?)
 }
 
 /// The store basis keeps a workspace's conversations in, under `dir` — or the
@@ -412,13 +347,9 @@ fn enumerating_runtime(identifier: &str, store: FileRuntimeStore) -> Result<Runt
 /// *is* the check: there is no way to reach a `FileRuntimeStore` for a named
 /// directory without passing it.
 ///
-/// mentra's own file store detects the same file, and that is not enough on
-/// its own: it errors in mentra's words — naming its `store-sqlite` cargo
-/// feature, a fix for a mentra embedder rather than for the person whose
-/// history is sitting there — and it raises it from `prepare_recovery`, which
-/// `RuntimeHandle::prepare_recovery` treats as best-effort and discards, so
-/// nothing legible reaches anyone through `build`. [`RunError::LegacyStore`]
-/// says what actually happened and names both ways forward.
+/// Mentra also diagnoses incompatible stores when SQLite is disabled.
+/// Basis keeps its own check so [`RunError::LegacyStore`] can explain
+/// the Basis layout and recovery choices even when a host enables SQLite.
 ///
 /// Neither this store type nor [`volatile`]'s reaches basis's surface. A caller
 /// picks a *posture* — history in a directory, or history nowhere — and basis
@@ -622,19 +553,54 @@ mod tests {
     }
 
     #[test]
-    fn listing_opens_the_store_it_was_pointed_at() {
-        // Listing is the one path that opens a store without a workspace
-        // having been opened first, so it is the one most likely to fall back
-        // to the machine-wide default without anyone noticing.
-        let workspace = tempfile::tempdir().expect("tempdir");
-        let store = tempfile::tempdir().expect("tempdir");
-
-        list_in(store.path(), workspace.path()).expect("listing is not an error");
-
+    fn inspection_of_an_absent_store_creates_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing");
+        assert!(list_in(&missing, root.path()).unwrap().is_empty());
         assert!(
-            store.path().join("agents").is_dir(),
-            "the store basis was told to read is the store it opened"
+            latest_turn_accounting_in(&missing, "unknown")
+                .unwrap()
+                .is_none()
         );
+        assert!(!missing.exists());
+    }
+
+    #[tokio::test]
+    async fn a_live_writer_allows_inspection_and_refuses_forget() {
+        use mentra::{ContentBlock, test::MockRuntime};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("history");
+        let mock = MockRuntime::builder()
+            .runtime_identifier(runtime_identifier(root.path()))
+            .with_store(store_in(&dir).unwrap())
+            .text("first")
+            .text("second")
+            .build()
+            .unwrap();
+        let mut agent = mock.runtime().spawn("writer", mock.model()).unwrap();
+        let id = agent.id().to_string();
+        agent.send(vec![ContentBlock::text("same")]).await.unwrap();
+        let first = latest_turn_accounting_in(&dir, &id).unwrap().unwrap();
+        assert_eq!(list_in(&dir, root.path()).unwrap()[0].agent_id, id);
+        assert!(matches!(
+            forget_in(&dir, &id),
+            Err(RunError::Runtime(
+                mentra::error::RuntimeError::LeaseUnavailable(_)
+            ))
+        ));
+        agent.send(vec![ContentBlock::text("same")]).await.unwrap();
+        let second = latest_turn_accounting_in(&dir, &id).unwrap().unwrap();
+        assert_ne!(first.turn_id, second.turn_id);
+        for _ in 0..2 {
+            assert_eq!(
+                turn_accounting_in(&dir, &first.turn_id).unwrap().as_ref(),
+                Some(&first)
+            );
+        }
+        assert_eq!(mock.recorded_requests().await.len(), 2);
+        drop(agent);
+        forget_in(&dir, &id).unwrap();
+        assert!(list_in(&dir, root.path()).unwrap().is_empty());
     }
 
     #[test]

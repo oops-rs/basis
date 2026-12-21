@@ -689,9 +689,7 @@ async fn a_forgotten_conversation_is_neither_listed_nor_resumable() {
         .expect("mints")
         .agent_id()
         .to_string();
-    // Scoped: a live run holds the agent, and mentra's delete removes rows
-    // rather than stopping anything in memory — a run still held would write
-    // its row back on its next persist.
+    // The last live writer must release its claim before deletion.
     let deleted = {
         let run = workspace.prepare("forget me").expect("mints");
         run.agent_id().to_string()
