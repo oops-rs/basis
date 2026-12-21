@@ -196,12 +196,12 @@ cargo run --locked -p basis --no-default-features --example explicit_host
 
 ### Install the SDK
 
-The [0.29 upgrade notes](CHANGELOG.md) cover provider registration, Cargo
-features and conversation ownership. JSONL stays at schema 4.
+The [0.30 upgrade notes](CHANGELOG.md) cover the new A2A server defaults.
+The SDK defaults and JSONL schema 4 are unchanged.
 
 ```toml
 [dependencies]
-basis = "0.29.0"
+basis = "0.30.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -251,7 +251,7 @@ println!("{}", second_turn.final_message.unwrap_or_default());
 ### Feature Flags
 
 For an embedded model and host tools use
-`basis = { version = "0.29.0", default-features = false }` and
+`basis = { version = "0.30.0", default-features = false }` and
 `Runtime::builder().with_provider_instance(provider)`.
 The [offline example](basis/examples/explicit_host.rs) runs in this configuration.
 
@@ -264,6 +264,11 @@ The [offline example](basis/examples/explicit_host.rs) runs in this configuratio
 | `responses-websocket` | no | WebSocket transport for Responses |
 | `responses-zstd` | no | Zstd compression of Responses requests |
 | `code-mode` | no | JavaScript tool composition on opted-in runs |
+
+The server library `basis-a2a` accepts incoming requests without enabling
+outbound delegation or bundled editors. To keep the 0.29 workspace server
+capabilities, enable `builtin-files`, `mcp` and `a2a-client`. The CLI already
+selects all three. See [adapter features](docs/embedding.md#adapter-features).
 
 See the [Embedding Guide](docs/embedding.md) and [Runnable Examples](basis/examples/) for advanced patterns including custom approvers, event taps, and shared runtime pools.
 

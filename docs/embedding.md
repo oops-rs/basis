@@ -9,12 +9,12 @@ execution, and observation. Mentra provides the agent loop and network clients.
 Protocol servers and terminal rendering live in the adapter crates
 ([ADR-0011](adr/0011-layered-crates.md)).
 
-The [0.29 upgrade notes](../CHANGELOG.md) cover SDK, event schema and
-storage changes. Back up your session stores before the first write.
+The [0.30 upgrade notes](../CHANGELOG.md) cover the server feature changes.
+Back up your session stores before the first write.
 
 ```toml
 [dependencies]
-basis = "0.29.0"
+basis = "0.30.0"
 ```
 
 | Feature | Default | Effect |
@@ -33,6 +33,47 @@ model. If you previously disabled defaults for a configured endpoint, enable
 surfaces. Both Responses options enable `http-providers`. Cargo combines
 features across dependencies. Check your final tree with `cargo tree -e features`.
 Disabling editors leaves workspace access checks available to host tools.
+
+## Adapter features
+
+Choose bindings at each dependency that uses them. A program serving its
+own `TaskHost` can depend on `basis-a2a = "0.30.0"` directly. If it also
+runs a model with Code Mode and Responses WebSocket, it can use the following
+combination.
+
+```toml
+[dependencies]
+basis = { version = "0.30.0", default-features = false, features = ["code-mode", "responses-websocket"] }
+basis-a2a = "0.30.0"
+```
+
+This selects `code-mode`, `responses-websocket` and `http-providers` on the
+SDK. The server includes its workspace backend, which uses HTTP model
+endpoints. Incoming A2A requests, hop limits, deadlines and file exchange
+work with all the optional bindings below disabled.
+
+| Server or task feature | SDK feature | Effect |
+| --- | --- | --- |
+| `builtin-files` | `builtin-files` | Registers bundled file tools such as `read`, `grep` and `write`. |
+| `mcp` | `mcp` | Discovers MCP servers and registers their tools. |
+| `a2a-client` | `a2a` | Discovers outbound agents, watches configuration and enables delegation to those agents. |
+
+`basis-a2a` enables none of these by default. To restore its 0.29 behavior
+use `features = ["builtin-files", "mcp", "a2a-client"]`. A standalone
+`basis-tasks` dependency enables all three by default. Disable defaults on
+that dependency too when embedding a smaller set. The CLI keeps all three.
+
+`basis-host` with `default-features = false` provides approval policy,
+`HostSession`, interruption and timestamps. Its default `configured-source`
+feature adds the session source contract, model endpoints, MCP configuration
+and the outbound A2A watch. Its other default feature is `builtin-files`.
+The ACP adapter continues to use the full SDK and configured source.
+
+Features are additive. An application or another adapter may enable a
+binding elsewhere. Inspect the final executable with
+`cargo tree -p your-binary -e normal,build,features -i basis`. Use the same
+command with `-i mentra` to see any direct client requests from other crates.
+The workspace lockfile also covers development dependencies.
 
 ## Choose the source of context
 
@@ -976,7 +1017,7 @@ directly:
 
 ```toml
 [dependencies]
-basis-tasks = "0.29.0"
+basis-tasks = "0.30.0"
 ```
 
 ```rust
@@ -1060,8 +1101,8 @@ runtime; called from a thread outside one, it returns `A2aWatchError` rather tha
 watch holds the workspace weakly, so it never keeps one alive. `basis-host` starts one for every
 workspace its source opens, every `DEFAULT_A2A_WATCH_INTERVAL` (2 s), and
 `SessionTemplate::with_a2a_watch(Some(interval))` changes the interval or `None` turns it off.
-`basis-tasks` watches for as long as it drives a task. A bare `Workspace` watches nothing unless
-asked.
+With `a2a-client`, `basis-tasks` watches for as long as it drives a task.
+A bare `Workspace` watches nothing unless asked.
 
 An agent whose card could not be fetched is not dropped: it stays configured, is listed by
 `Workspace::remote_agents()` (a `Vec<String>` of the current names), and `@<agent>` tries it again

@@ -363,6 +363,13 @@ flowchart LR
   `basis-tasks` drives durable work, `basis-acp` serves editors and
   `basis-a2a` serves agents over HTTP. `basis-cli` binds them together and
   owns the terminal and ACP WebSocket bridge.
+- **Adapters select their dependencies** ([ADR 0059](adr/0059-adapters-select-sdk-features.md)).
+  Durable tasks use the host kit's approval policy without its configured
+  session pool. They construct model endpoints over HTTP. The A2A server
+  uses those tasks with optional bindings disabled by default. Its inbound
+  hop handling shares the extension key with outbound peers through
+  `basis::agents`. Only `a2a-client` requests outbound discovery and its
+  watch. The CLI selects all three optional task bindings.
 - **Workspace-backed A2A** (ADR-0028). Each accepted new task is a detached
   `basis-tasks` spawn. A context continues via `Continuation::Named`.
   The serving process drives accepted tasks and reattaches on restart.

@@ -5,6 +5,32 @@ All six crates — `basis`, `basis-host`, `basis-tasks`, `basis-acp`,
 live in `docs/adr/`; this file says what changed for someone upgrading.
 Releases before 0.15.0 are described by their tags and ADRs only.
 
+## 0.30.0 — 2026-12-21
+
+**Bundled file tools, MCP and outbound A2A are now opt-in for `basis-a2a`.**
+A plain dependency serves a workspace or a host's own `TaskHost`. Incoming
+hop limits, deadlines and file exchange still work.
+
+To keep the 0.29 server capabilities, select all three features.
+
+```toml
+[dependencies]
+basis-a2a = { version = "0.30.0", features = ["builtin-files", "mcp", "a2a-client"] }
+```
+
+- `basis-tasks` enables these three features by default. Disable defaults
+  to keep only the model HTTP binding for workspace tasks.
+- `basis-host` with defaults disabled provides approval policy, live session
+  control and timestamps. Enable `configured-source` for `SessionSource`,
+  `ConfiguredSource`, `SessionTemplate` and `Discovery`. The default host
+  kit still includes these and the bundled file tools.
+- The default SDK, ACP adapter and CLI keep their previous capabilities.
+  Mentra stays at 0.40.0 and mentra-provider at 0.12.0. Rust 1.95 and
+  JSONL schema 4 remain supported.
+
+See [ADR 0059](https://github.com/oops-rs/basis/blob/v0.30.0/docs/adr/0059-adapters-select-sdk-features.md)
+and the [embedding guide](https://github.com/oops-rs/basis/blob/v0.30.0/docs/embedding.md#adapter-features).
+
 ## 0.29.0 — 2026-12-21
 
 All six packages now use Mentra 0.40.0 and mentra-provider 0.12.0.
