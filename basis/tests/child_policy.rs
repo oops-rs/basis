@@ -1058,7 +1058,7 @@ async fn a_child_of_an_allow_listed_parent_stays_inside_the_list() {
             .with_ephemeral_history()
             .with_child_policy(|child: &ChildContext<'_>| {
                 if child.prompt().starts_with("wider:") {
-                    ChildSpec::inherit().with_roster(ToolRoster::only(["lookup", "write"]))
+                    ChildSpec::inherit().with_roster(ToolRoster::only(["lookup", "compact"]))
                 } else {
                     ChildSpec::inherit().with_roster(ToolRoster::hide(["lookup"]))
                 }

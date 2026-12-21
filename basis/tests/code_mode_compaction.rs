@@ -13,7 +13,8 @@
 //! Compaction is eager — one token — so a pass runs before every model
 //! request, including the one that follows a `code` result.
 
-#![cfg(feature = "code-mode")]
+#[path = "support/lookup.rs"]
+mod lookup;
 
 use std::{
     io::{Read, Write},
@@ -108,10 +109,10 @@ fn eager_compaction() -> Compaction {
 
 /// The script both `code` calls run: one child alone, then two together.
 const SCRIPT: &str = r#"
-const a = await tools.read({ path: "a.txt" });
+const a = await tools.lookup({ path: "a.txt" });
 const [b, again] = await Promise.all([
-  tools.read({ path: "b.txt" }),
-  tools.read({ path: "a.txt" }),
+  tools.lookup({ path: "b.txt" }),
+  tools.lookup({ path: "a.txt" }),
 ]);
 return { a, b, again };
 "#;
@@ -152,6 +153,7 @@ impl PairingEndpoint {
     fn runtime(&self, store_dir: &Path) -> Arc<Runtime> {
         Arc::new(
             Runtime::builder()
+                .with_tool(lookup::tool())
                 .with_provider(BuiltinProvider::OpenAI)
                 .with_api_key("test-key")
                 .with_base_url(&self.base_url)
@@ -223,6 +225,14 @@ fn answer(mut stream: TcpStream, state: &EndpointState) {
         state.summaries.fetch_add(1, Ordering::SeqCst);
         text_stream("summary: the user asked twice and code read two files")
     } else if last_role == "tool" {
+        let reply = messages.last().unwrap()["content"].to_string();
+        if !reply.contains("alpha") || !reply.contains("beta") {
+            state
+                .violations
+                .lock()
+                .unwrap()
+                .push(format!("missing child output: {reply}"));
+        }
         state.code_results.fetch_add(1, Ordering::SeqCst);
         text_stream("done")
     } else {

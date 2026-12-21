@@ -11,6 +11,9 @@
 //! `MockRuntime::recorded_requests`, so a regression that quietly starts a fresh
 //! conversation fails here rather than looking fine.
 
+#[path = "support/lookup.rs"]
+mod lookup;
+
 use basis::{AllowAll, CollectingSink, Event, RunOutcome, TurnOptions, run::prepare_with_session};
 use mentra::{
     Role, RuntimePolicy,
@@ -459,13 +462,14 @@ async fn tool_calls_from_an_earlier_turn_stay_in_the_conversation() {
         .model("mock-model", "openai")
         .with_policy(RuntimePolicy::permissive())
         .tool_calls(vec![MockToolCall::new(
-            "files",
-            serde_json::json!({"operations": [{"op": "list", "path": "."}]}),
+            "lookup",
+            serde_json::json!({"path":"AGENTS.md"}),
         )])
-        .text("listed them")
-        .text("as I said, I listed them")
+        .text("read them")
+        .text("as I said, I read them")
         .build()
         .expect("mock runtime builds");
+    mock.runtime().register_tool(lookup::tool());
     let session = mock
         .runtime()
         .create_session_with_config(
@@ -484,7 +488,7 @@ async fn tool_calls_from_an_earlier_turn_stay_in_the_conversation() {
     let mut prepared = prepare_with_session(
         session,
         workspace.path(),
-        "list the files",
+        "read the rules",
         &context(),
         "openai",
         "mock-model",
@@ -519,7 +523,7 @@ async fn tool_calls_from_an_earlier_turn_stay_in_the_conversation() {
         message
             .content
             .iter()
-            .any(|block| matches!(block, mentra::ContentBlock::ToolResult { .. }))
+            .any(|block| matches!(block, mentra::ContentBlock::ToolResult { content,is_error:false,.. } if content.to_display_string()=="house rules"))
     });
 
     assert!(
