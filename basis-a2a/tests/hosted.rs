@@ -8,6 +8,8 @@ mod admission;
 mod fake_host;
 #[path = "support/harness.rs"]
 mod harness;
+#[path = "hosted/lifecycle.rs"]
+mod lifecycle;
 
 use std::{sync::Arc, time::Duration};
 
