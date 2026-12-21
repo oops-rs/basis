@@ -84,29 +84,45 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --all-features --locked
 
-  no-mcp:
-    name: basis with --no-default-features
+  sdk:
+    name: SDK (${{ matrix.profile }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { profile: host, features: "" }
+          - { profile: endpoints and editors, features: "http-providers,builtin-files" }
+          - { profile: MCP, features: "mcp" }
+          - { profile: A2A, features: "a2a" }
     steps:
       - uses: actions/checkout@v4
-
       - uses: dtolnay/rust-toolchain@stable
-
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
 
-      # mcp is default-on (ADR-0012), so the crate's docs and its own test
-      # suite both need to hold up with it off — a doc link or a cfg'd item
-      # that only exists behind mcp is a break no default-feature build sees.
-      - name: Check docs build without the mcp feature
+      - name: Check SDK docs
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc -p basis --no-default-features --no-deps
+        run: cargo doc -p basis --no-default-features --features "${{ matrix.features }}" --locked --no-deps
 
-      - name: Check the crate without the mcp feature
-        run: cargo check -p basis --no-default-features --all-targets --locked
+      - name: Lint SDK targets
+        run: cargo clippy -p basis --no-default-features --features "${{ matrix.features }}" --all-targets --locked -- -D warnings
 
-      - name: Run tests without the mcp feature
-        run: cargo test -p basis --no-default-features --locked
+      - name: Test SDK in isolation
+        run: cargo test -p basis --no-default-features --features "${{ matrix.features }}" --locked
+
+      - name: Verify the embedded host and its dependency tree
+        if: matrix.profile == 'host'
+        run: |
+          cargo tree --locked -p basis --no-default-features -e normal,build --prefix none > host-deps.txt
+          if grep -E '^(reqwest|rustls|tokio-tungstenite|zstd|ignore|similar|rusqlite|a2a-lf) ' host-deps.txt
+          then
+            echo "Unexpected SDK adapter dependency"
+            exit 1
+          fi
+          cargo run --locked -p basis --no-default-features --example explicit_host
 
   deny:
     name: cargo-deny (advisories, bans, licenses, sources)
