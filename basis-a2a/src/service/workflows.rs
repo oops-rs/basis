@@ -204,15 +204,14 @@ impl A2aService {
                 }
             }
             Backend::Hosted(host) => {
-                let (Some(host_id), Ok(runtime)) = (
-                    record.host_id().map(str::to_string),
-                    tokio::runtime::Handle::try_current(),
-                ) else {
+                let Some(host_id) = record.host_id().map(str::to_string) else {
                     eprintln!("basis-a2a: task {id} was withdrawn but could not be stopped here");
                     return;
                 };
+                let service = self.clone();
                 let host = Arc::clone(host);
-                runtime.spawn(async move {
+                self.inner.runtime.spawn(async move {
+                    service.await_published(&id).await;
                     if let Err(error) = host.cancel(&host_id).await {
                         eprintln!("basis-a2a: stop hosted task {id}: {error}");
                     }

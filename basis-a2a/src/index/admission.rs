@@ -109,8 +109,12 @@ pub(crate) struct Reservation<'a> {
 }
 
 impl Reservation<'_> {
-    pub(crate) fn publish(mut self, record: &Record) -> io::Result<()> {
-        self.index.persist(record)?;
+    /// Persists `record` and makes it visible, releasing the principal's
+    /// admission reservation only on success. On error the reservation remains
+    /// held until this guard is dropped, so callers can complete host-side
+    /// abort cleanup before admitting the next request.
+    pub(crate) fn publish(&mut self, record: &Record) -> io::Result<()> {
+        self.index.persist(record, true)?;
         let record = record.clone();
         let mut entries = self.index.entries();
         entries.add(record);

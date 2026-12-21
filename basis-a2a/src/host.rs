@@ -31,6 +31,17 @@ pub struct HostedStart {
     /// called (ADR-0048), so a host can name its task by it. Callers see
     /// this id; the host's own, which `start` returns, stays private.
     pub task_id: String,
+    /// The A2A `messageId` of the message that started this task, as sent by
+    /// the caller (validated non-empty before `start` is called, matching
+    /// [`HostedReply::message_id`]).
+    ///
+    /// This is untrusted request data, kept separate from
+    /// [`principal`](Self::principal) and [`attributes`](Self::attributes)
+    /// (identity) and from [`context_id`](Self::context_id) /
+    /// [`continues`](Self::continues) / [`metadata`](Self::metadata)
+    /// (routing). A host enforcing idempotency or duplicate rejection should
+    /// scope its fence by `(principal, message_id)`.
+    pub message_id: String,
     /// The name of the principal whose message this is (ADR-0030 §8).
     pub principal: String,
     /// What the principal's authenticator verified about this request
@@ -183,13 +194,93 @@ pub enum HostError {
 /// one: the server's index keeps it across restarts, and on
 /// [`A2aService::open`](crate::A2aService::open) awaits
 /// [`settled`](Self::settled) again for each task that had not settled. It
-/// never calls `start` again for a message it already started; a task that
-/// did not survive the host's own restart is the host's to report as
-/// [`HostedStanding::Failed`], with the reason.
+/// never calls `start`, [`published`](Self::published), or
+/// [`aborted`](Self::aborted) again for a task from an earlier process; a
+/// task that did not survive the host's own restart is the host's to report
+/// as [`HostedStanding::Failed`], with the reason.
+///
+/// # Publication lifecycle and side-effect boundary
+///
+/// Because the host's id must be returned before the server writes its A2A
+/// index entry, [`start`](Self::start) runs before durable index
+/// publication. For every `start` that returns `Ok(id)` in a surviving
+/// process, the server invokes **exactly one** of [`published`](Self::published)
+/// or [`aborted`](Self::aborted), at most once:
+///
+/// - A simple host that starts work eagerly in `start` may leave both hooks
+///   at their default no-op implementations.
+/// - A two-phase host that must avoid irreversible side effects until the
+///   task is durably published in the A2A index should keep `start`
+///   idempotent/reversible (persisting prepared state and any
+///   `(principal, message_id)` duplicate fence), launch irreversible work in
+///   [`published`](Self::published), release pre-publication capacity in
+///   [`aborted`](Self::aborted), and keep [`settled`](Self::settled) a pure
+///   read-only waiter.
+/// - If the process crashes between `start` returning and index publication,
+///   no in-process callback can run; the host must reconcile unfinished
+///   records on startup without replaying unknown side effects.
 pub trait TaskHost: Send + Sync + 'static {
-    /// Begins the work `start` asks for and returns the host's own id for
-    /// it. The id is never shown to a caller.
+    /// Begins (or prepares) the work `start` asks for and returns the host's
+    /// own id for it. The id is never shown to a caller.
+    ///
+    /// Called before the server writes the task's record to its A2A index.
+    /// Hosts that defer irreversible execution until index publication
+    /// confirm should prepare here and launch in
+    /// [`published`](Self::published). If the request future is canceled
+    /// *while `start` is still awaiting* (before returning `Ok(id)`), the
+    /// server has no host id to pass to [`aborted`](Self::aborted), so a
+    /// host that yields across `.await` points after reserving local state
+    /// inside `start` must guard that state itself.
     fn start(&self, start: HostedStart) -> BoxFuture<'_, Result<String, HostError>>;
+
+    /// Called once in this process after [`start`](Self::start) returned
+    /// `Ok(id)` and the server has durably published the task's record in
+    /// its A2A index.
+    ///
+    /// Guaranteed to complete before the server's driver or any stream
+    /// awaits [`settled`](Self::settled), before `CancelTask` or workflow
+    /// withdrawal calls [`cancel`](Self::cancel), and before `SendMessage` /
+    /// `SendStreamingMessage` returns to the caller. Mutually exclusive with
+    /// [`aborted`](Self::aborted). Never called on restart
+    /// ([`A2aService::open`](crate::A2aService::open)) or on
+    /// `SubscribeToTask`.
+    ///
+    /// Note that [`standing`](Self::standing) may be consulted before
+    /// `published` when the request carries a push-notification config (so
+    /// the webhook monitor records the initial `Submitted` state before work
+    /// starts); if storing that push config fails after durable index
+    /// publication, `published` and driving still run because the task is
+    /// already indexed, while the request returns the push-config error.
+    ///
+    /// The default is a no-op, for hosts that start work directly in
+    /// [`start`](Self::start).
+    fn published(&self, id: &str) -> BoxFuture<'_, ()> {
+        let _ = id;
+        Box::pin(async {})
+    }
+
+    /// Called once in this process when [`start`](Self::start) returned
+    /// `Ok(id)` but the server did not durably publish the task in its A2A
+    /// index — because index persistence failed or the request was canceled
+    /// before publication.
+    ///
+    /// On an index persistence failure, this future is awaited before the
+    /// error is returned to the caller and before the context lock and
+    /// admission reservation are released, so releasing host capacity here
+    /// avoids spurious busy rejections on the next request. On pre-publish
+    /// request cancellation, the server invokes it asynchronously when the
+    /// request future is dropped.
+    ///
+    /// The task will never appear in the A2A index and will never be passed
+    /// to [`published`](Self::published) or [`settled`](Self::settled).
+    /// Cannot run if the process crashes; a host must still reconcile
+    /// unpublished records on startup.
+    ///
+    /// The default is a no-op.
+    fn aborted(&self, id: &str) -> BoxFuture<'_, ()> {
+        let _ = id;
+        Box::pin(async {})
+    }
 
     /// Where the task `id` stands now.
     fn standing(&self, id: &str) -> BoxFuture<'_, Result<HostedStanding, HostError>>;
@@ -199,8 +290,11 @@ pub trait TaskHost: Send + Sync + 'static {
     fn cancel(&self, id: &str) -> BoxFuture<'_, Result<(), HostError>>;
 
     /// Resolves once the task `id` has settled — at once, when it already
-    /// has. The server's driver for the task awaits it. A task paused on
-    /// [`HostedStanding::InputRequired`] has not settled.
+    /// has. The server's driver and any event stream for the task may await
+    /// it concurrently, and restart recovery awaits it again; implementations
+    /// should therefore treat it as an idempotent waiter rather than a
+    /// launch trigger. A task paused on [`HostedStanding::InputRequired`]
+    /// has not settled.
     fn settled(&self, id: &str) -> BoxFuture<'_, Result<(), HostError>>;
 
     /// The task's progress notes from now on, ending when it settles. A

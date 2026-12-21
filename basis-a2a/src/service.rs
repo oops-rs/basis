@@ -56,7 +56,7 @@ use std::{
     collections::HashMap,
     fs, io,
     path::Path,
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex, RwLock, atomic::AtomicU64},
     time::Duration,
 };
 
@@ -67,6 +67,7 @@ use a2a::{
 };
 use basis_tasks::{Stop, Tasks};
 use futures::stream::BoxStream;
+use tokio::sync::watch;
 
 use crate::{
     authenticator::{Authenticator, Security},
@@ -81,7 +82,7 @@ use crate::{
     stream,
 };
 use ask::NobodyHost;
-use drive::Driver;
+use drive::DriveState;
 
 /// The name `Tasks::host_dir` files this crate's index under.
 const HOST: &str = "a2a";
@@ -182,9 +183,22 @@ struct Inner {
     /// How long a task may run, before its caller's deadline clamps it.
     task_deadline: Duration,
     streams: Arc<Streams>,
-    /// Every task this process is driving. Absent for a task nobody here is
-    /// driving.
-    drivers: Mutex<HashMap<String, Driver>>,
+    /// Handle to the Tokio runtime `open` was called on, used to spawn
+    /// cancel-safe publication/abort callbacks even if a guard drops off a
+    /// runtime thread.
+    runtime: tokio::runtime::Handle,
+    /// Every task this process is driving, plus the shutdown gate that stops
+    /// new drivers from starting once [`A2aService::shutdown`] begins.
+    drivers: Mutex<DriveState>,
+    /// Tasks whose index publication is in progress (`slot.publish` through
+    /// `store_push_config`, `TaskHost::published`, and `drive`). Waiters
+    /// (`SubscribeToTask`, `CancelTask`, workflow withdrawal, `shutdown`)
+    /// wait here so `settled`, `progress`, and `cancel` never race ahead of
+    /// `published`.
+    publishing: Mutex<HashMap<String, watch::Receiver<bool>>>,
+    /// In-flight `TaskHost::aborted` tasks, drained by [`A2aService::shutdown`].
+    aborting: Mutex<HashMap<u64, watch::Receiver<bool>>>,
+    next_abort_id: AtomicU64,
     /// What every driver drives under; flipped once, at shutdown.
     stop: Stop,
     /// The workflows every request is held to, when configured.
@@ -198,11 +212,12 @@ impl Drop for Inner {
     /// they are told here, or they would go on to record turns nobody hears.
     fn drop(&mut self) {
         self.stop.stop();
-        let drivers = self
+        let state = self
             .drivers
             .get_mut()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for driver in drivers.values() {
+        state.stopping = true;
+        for driver in state.drivers.values() {
             driver.questions.interrupt();
         }
     }
@@ -327,7 +342,11 @@ impl A2aService {
                 live_task_quota,
                 task_deadline: task_deadline.unwrap_or(basis_tasks::DEFAULT_DEADLINE),
                 streams: Streams::new(stream_cap),
-                drivers: Mutex::new(HashMap::new()),
+                runtime: tokio::runtime::Handle::current(),
+                drivers: Mutex::new(DriveState::default()),
+                publishing: Mutex::new(HashMap::new()),
+                aborting: Mutex::new(HashMap::new()),
+                next_abort_id: AtomicU64::new(0),
                 stop,
                 workflows,
             }),
@@ -536,6 +555,10 @@ impl A2aService {
         // Never judged against the token's workflows: a cancel can only stop
         // work, and whoever started a task may always stop it.
         let record = self.record(caller, &request.id)?;
+        // Wait for any in-flight publication finalization (`TaskHost::published`
+        // + `drive`) so `host.cancel` never precedes `published` and `CANCEL_GRACE`
+        // observes the registered driver.
+        self.await_published(&record.id).await;
         let (record, standing) = self.observed(&record).await?;
         if record.withdrawn.is_some() {
             // Already stopped for a workflow withdrawn from its caller:
@@ -580,6 +603,9 @@ impl A2aService {
         request: SubscribeToTaskRequest,
     ) -> Result<BoxStream<'static, StreamResponse>, A2AError> {
         let record = self.record(caller, &request.id)?;
+        // Wait for any in-flight publication finalization so `progress` and
+        // `settled` never run ahead of `TaskHost::published`.
+        self.await_published(&record.id).await;
         if self.standing(&record).await?.is_terminal() {
             return Err(A2AError::unsupported_operation(format!(
                 "task {} has settled; GetTask returns its result",

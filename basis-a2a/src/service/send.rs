@@ -5,6 +5,8 @@
 mod hosted;
 mod spawn;
 
+use std::sync::Arc;
+
 use a2a::{A2AError, Message, SendMessageRequest};
 use basis_tasks::now_ms;
 
@@ -45,6 +47,60 @@ struct Started {
     id: String,
     key: Key,
     deadline_ms: u64,
+}
+
+/// Ensures that a hosted task returned by [`TaskHost::start`] receives
+/// [`TaskHost::aborted`] if acceptance fails or is canceled before
+/// [`Reservation::publish`] succeeds.
+struct UnpublishedGuard {
+    service: A2aService,
+    host: Arc<dyn TaskHost>,
+    host_id: Option<String>,
+}
+
+impl UnpublishedGuard {
+    fn new(service: A2aService, host: Arc<dyn TaskHost>, host_id: String) -> Self {
+        Self {
+            service,
+            host,
+            host_id: Some(host_id),
+        }
+    }
+
+    /// Disarms the guard once durable index publication has succeeded,
+    /// returning the host and id to notify via [`TaskHost::published`].
+    fn disarm(mut self) -> Option<(Arc<dyn TaskHost>, String)> {
+        self.host_id
+            .take()
+            .map(|host_id| (Arc::clone(&self.host), host_id))
+    }
+
+    /// Spawns `TaskHost::aborted` onto the service's runtime, tracked for
+    /// [`A2aService::shutdown`], and returns its handle so callers can await
+    /// completion while remaining cancel-safe if the request future drops.
+    fn spawn_abort(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let host_id = self.host_id.take()?;
+        let host = Arc::clone(&self.host);
+        let gate = self.service.begin_abort();
+        Some(self.service.inner.runtime.spawn(async move {
+            let _gate = gate;
+            host.aborted(&host_id).await;
+        }))
+    }
+
+    /// Disarms the guard and awaits [`TaskHost::aborted`] on a detached-safe
+    /// task before returning an index-publication failure to the caller.
+    async fn abort(mut self) {
+        if let Some(handle) = self.spawn_abort() {
+            let _ = handle.await;
+        }
+    }
+}
+
+impl Drop for UnpublishedGuard {
+    fn drop(&mut self) {
+        let _ = self.spawn_abort();
+    }
 }
 
 impl A2aService {
@@ -141,7 +197,7 @@ impl A2aService {
             .ok_or_else(|| internal("context order exhausted"))?;
         let latest = previous.as_ref().map(|p| &p.key);
 
-        let slot = self.inner.index.reserve(caller);
+        let mut slot = self.inner.index.reserve(caller);
         let available = self.inner.live_task_quota.saturating_sub(slot.earlier);
         if available == 0
             || (slot.unsettled.len() >= available
@@ -157,6 +213,7 @@ impl A2aService {
         // What the task is bound to: everything the message was allowed,
         // unless its host names fewer.
         let mut bound = allowed.clone();
+        let mut unpublished: Option<UnpublishedGuard> = None;
         let started = match self.backend() {
             Backend::Tasks(backend) => {
                 // Saved last, once nothing is left to refuse the message, so
@@ -196,6 +253,7 @@ impl A2aService {
                 };
                 let start = HostedStart {
                     task_id: uuid::Uuid::new_v4().simple().to_string(),
+                    message_id: message.message_id.clone(),
                     principal: caller.name().to_string(),
                     attributes: caller.attributes().clone(),
                     workflows: allowed.clone(),
@@ -214,6 +272,13 @@ impl A2aService {
                     )?,
                 };
                 let started = hosted::start(host.as_ref(), start).await?;
+                if let Key::Hosted(host_id) = &started.key {
+                    unpublished = Some(UnpublishedGuard::new(
+                        self.clone(),
+                        Arc::clone(host),
+                        host_id.clone(),
+                    ));
+                }
                 if let (Some(allowed), Key::Hosted(host_id)) = (&allowed, &started.key)
                     && let Some(runs) = host.workflows(host_id).await
                 {
@@ -244,16 +309,47 @@ impl A2aService {
         .with_hops(inbound.hop, started.deadline_ms)
         .with_workflows(bound);
         record.sequence = sequence;
-        slot.publish(&record).map_err(internal)?;
+        let publish_gate = self.begin_publishing(record.id.clone());
+        if let Err(error) = slot.publish(&record) {
+            if let Some(guard) = unpublished.take() {
+                guard.abort().await;
+            }
+            // Release the publish gate, predecessor lock, and admission
+            // reservation only after `TaskHost::aborted` completes, so
+            // `shutdown()` drains without a handoff gap and the next request
+            // sees host capacity already released.
+            drop(publish_gate);
+            drop(previous);
+            drop(slot);
+            return Err(internal(error));
+        }
+        let published_host = unpublished.take().and_then(UnpublishedGuard::disarm);
         drop(previous);
-        // Stored before the task is driven, so its first change of status is
-        // already one the webhook hears about. A store that fails still
-        // leaves the task driven: it was accepted, and `ListTasks` finds it.
-        let stored = match webhook {
-            Some(webhook) => Some(self.store_push_config(&record, webhook).await),
-            None => None,
-        };
-        self.drive(&record);
+        // Once durably published, finish push-config registration, notify the
+        // host, and attach the driver on a task that survives request
+        // cancellation: dropping the caller's connection must never strand a
+        // published task un-notified or undriven. Holding `publish_gate` until
+        // after `published` and `drive` ensures `SubscribeToTask`, `CancelTask`,
+        // workflow withdrawal, and `shutdown` observe the finalized task. Push
+        // config is stored before `published` and `drive`, so the webhook
+        // observes the first status transition; a push store failure still
+        // leaves the task published and driven because `ListTasks` already
+        // sees it.
+        let service = self.clone();
+        let published_record = record.clone();
+        let finalized = self.inner.runtime.spawn(async move {
+            let _gate = publish_gate;
+            let stored = match webhook {
+                Some(webhook) => Some(service.store_push_config(&published_record, webhook).await),
+                None => None,
+            };
+            if let Some((host, host_id)) = published_host {
+                host.published(&host_id).await;
+            }
+            service.drive(&published_record);
+            stored
+        });
+        let stored = finalized.await.map_err(internal)?;
         if let Some(Err(error)) = stored {
             return Err(error);
         }

@@ -386,7 +386,7 @@ impl Index {
 
     #[cfg(test)]
     fn insert(&self, record: Record) -> io::Result<()> {
-        self.persist(&record)?;
+        self.persist(&record, false)?;
         self.entries().add(record);
         Ok(())
     }
@@ -452,13 +452,13 @@ impl Index {
         };
         let mut record = record.clone();
         if change(&mut record) {
-            self.persist(&record)?;
+            self.persist(&record, false)?;
             records.insert(record.id.clone(), record.clone());
         }
         Ok(Some(record))
     }
 
-    fn persist(&self, record: &Record) -> io::Result<()> {
+    fn persist(&self, record: &Record, sync_dir: bool) -> io::Result<()> {
         let bytes = serde_json::to_vec(record).map_err(io::Error::other)?;
         let mut temporary = NamedTempFile::new_in(&self.dir)?;
         temporary.write_all(&bytes)?;
@@ -466,6 +466,16 @@ impl Index {
         temporary
             .persist(self.dir.join(format!("{}.json", record.id)))
             .map_err(|error| error.error)?;
+        // Best-effort directory sync on initial file creation after the rename
+        // has already made `<id>.json` visible: never fail back to
+        // "unpublished" once the directory entry exists on disk, and avoid a
+        // redundant directory fsync under the index lock on subsequent updates.
+        #[cfg(unix)]
+        if sync_dir && let Ok(dir) = fs::File::open(&self.dir) {
+            let _ = dir.sync_all();
+        }
+        #[cfg(not(unix))]
+        let _ = sync_dir;
         Ok(())
     }
 }

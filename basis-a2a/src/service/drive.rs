@@ -27,17 +27,109 @@ pub(crate) struct Driver {
     pub(crate) questions: Arc<Questions>,
 }
 
+/// Active drivers plus the shutdown flag guarded under one mutex so `drive()`
+/// cannot insert or spawn a driver after [`A2aService::shutdown`] begins.
+#[derive(Default)]
+pub(crate) struct DriveState {
+    pub(crate) stopping: bool,
+    pub(crate) drivers: HashMap<String, Driver>,
+}
+
+/// Removes a task's publication gate and wakes all waiters on drop (even if
+/// finalization panics).
+pub(super) struct PublishGate {
+    service: A2aService,
+    id: String,
+    done: watch::Sender<bool>,
+}
+
+impl Drop for PublishGate {
+    fn drop(&mut self) {
+        self.service.publishing().remove(&self.id);
+        let _ = self.done.send(true);
+    }
+}
+
+/// Removes an in-flight `TaskHost::aborted` tracker and wakes `shutdown()` on
+/// drop (even if `aborted()` panics).
+pub(super) struct AbortGate {
+    service: A2aService,
+    id: u64,
+    done: watch::Sender<bool>,
+}
+
+impl Drop for AbortGate {
+    fn drop(&mut self) {
+        self.service.aborting().remove(&self.id);
+        let _ = self.done.send(true);
+    }
+}
+
 impl A2aService {
-    fn drivers(&self) -> MutexGuard<'_, HashMap<String, Driver>> {
+    fn drive_state(&self) -> MutexGuard<'_, DriveState> {
         self.inner
             .drivers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn publishing(&self) -> MutexGuard<'_, HashMap<String, watch::Receiver<bool>>> {
+        self.inner
+            .publishing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn aborting(&self) -> MutexGuard<'_, HashMap<u64, watch::Receiver<bool>>> {
+        self.inner
+            .aborting
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Registers a publication gate before `slot.publish` makes `id` visible in
+    /// the index. Held until `store_push_config`, `TaskHost::published`, and
+    /// `drive` complete (or dropped immediately if `slot.publish` fails).
+    pub(super) fn begin_publishing(&self, id: String) -> PublishGate {
+        let (done, rx) = watch::channel(false);
+        self.publishing().insert(id.clone(), rx);
+        PublishGate {
+            service: self.clone(),
+            id,
+            done,
+        }
+    }
+
+    /// Waits until any in-flight post-publish finalization for `id` has
+    /// completed (`TaskHost::published` and `drive`). Returns immediately when
+    /// `id` is already finalized.
+    pub(crate) async fn await_published(&self, id: &str) {
+        let gate = self.publishing().get(id).cloned();
+        if let Some(mut gate) = gate {
+            let _ = gate.wait_for(|done| *done).await;
+        }
+    }
+
+    /// Registers a tracked `TaskHost::aborted` callback so
+    /// [`A2aService::shutdown`] drains it before returning.
+    pub(super) fn begin_abort(&self) -> AbortGate {
+        let id = self
+            .inner
+            .next_abort_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (done, rx) = watch::channel(false);
+        self.aborting().insert(id, rx);
+        AbortGate {
+            service: self.clone(),
+            id,
+            done,
+        }
+    }
+
     /// The questions `id` has open, while this process drives it.
     pub(crate) fn questions(&self, id: &str) -> Option<Arc<Questions>> {
-        self.drivers()
+        self.drive_state()
+            .drivers
             .get(id)
             .map(|driver| Arc::clone(&driver.questions))
     }
@@ -45,7 +137,7 @@ impl A2aService {
     /// Returns once this process's driver for `id` has returned — at once
     /// when there is none.
     pub(crate) async fn settled(&self, id: &str) {
-        let driver = self.drivers().get(id).cloned();
+        let driver = self.drive_state().drivers.get(id).cloned();
         if let Some(mut driver) = driver {
             let _ = driver.done.wait_for(|done| *done).await;
         }
@@ -54,7 +146,7 @@ impl A2aService {
     /// Returns once `id` has settled or is waiting on its caller — where a
     /// blocking `SendMessage` answers (spec §3.1.1).
     pub(crate) async fn settled_or_asking(&self, record: &Record) {
-        let Some(mut driver) = self.drivers().get(&record.id).cloned() else {
+        let Some(mut driver) = self.drive_state().drivers.get(&record.id).cloned() else {
             return;
         };
         match self.backend() {
@@ -104,9 +196,35 @@ impl A2aService {
     /// not stop.
     pub async fn shutdown(&self) {
         self.inner.stop.stop();
-        let drivers: Vec<Driver> = self.drivers().values().cloned().collect();
+        let drivers: Vec<Driver> = {
+            let mut state = self.drive_state();
+            state.stopping = true;
+            state.drivers.values().cloned().collect()
+        };
         for driver in &drivers {
             driver.questions.interrupt();
+        }
+        // Drain any in-flight post-publish finalization (`store_push_config` +
+        // `TaskHost::published`); with `state.stopping == true`, none of them
+        // can register a new driver afterwards.
+        loop {
+            let gates: Vec<_> = self.publishing().values().cloned().collect();
+            if gates.is_empty() {
+                break;
+            }
+            for mut gate in gates {
+                let _ = gate.wait_for(|done| *done).await;
+            }
+        }
+        // Drain any in-flight `TaskHost::aborted` callbacks before returning.
+        loop {
+            let aborts: Vec<_> = self.aborting().values().cloned().collect();
+            if aborts.is_empty() {
+                break;
+            }
+            for mut abort in aborts {
+                let _ = abort.wait_for(|done| *done).await;
+            }
         }
         for mut driver in drivers {
             let _ = driver.done.wait_for(|done| *done).await;
@@ -121,14 +239,29 @@ impl A2aService {
     /// hosted task, awaits its host's word that it has settled.
     pub(super) fn drive(&self, record: &Record) {
         let questions = Arc::new(Questions::new());
-        if self.stopping() {
-            questions.interrupt();
-        }
+        let (done, receiver) = watch::channel(false);
         let id = record.id.clone();
+        {
+            let mut state = self.drive_state();
+            if state.stopping {
+                // Shutdown has already begun: never insert or spawn a new
+                // driver after `shutdown()` snapshotted active drivers.
+                return;
+            }
+            state.drivers.insert(
+                id.clone(),
+                Driver {
+                    done: receiver,
+                    questions: Arc::clone(&questions),
+                },
+            );
+        }
         let run = match self.backend() {
             Backend::Tasks(backend) => {
                 let Some(handle) = record.handle().cloned() else {
                     eprintln!("basis-a2a: task {id} is not a basis-tasks task; not driving it");
+                    self.drive_state().drivers.remove(&id);
+                    let _ = done.send(true);
                     return;
                 };
                 // A task's questions go to its own caller, so its driver asks
@@ -147,6 +280,8 @@ impl A2aService {
             Backend::Hosted(host) => {
                 let Some(host_id) = record.host_id().map(str::to_string) else {
                     eprintln!("basis-a2a: task {id} is not a hosted task; not awaiting it");
+                    self.drive_state().drivers.remove(&id);
+                    let _ = done.send(true);
                     return;
                 };
                 await_hosted(
@@ -159,24 +294,16 @@ impl A2aService {
                 .boxed()
             }
         };
-        let (done, receiver) = watch::channel(false);
-        self.drivers().insert(
-            id.clone(),
-            Driver {
-                done: receiver,
-                questions,
-            },
-        );
         let service = self.clone();
         let watching = self.clone().watch_status(record.clone());
-        tokio::spawn(async move {
+        self.inner.runtime.spawn(async move {
             // The watch ends with the run: a settled task's time is the
             // run's to record.
             tokio::select! {
                 () = run => {}
                 () = watching => {}
             }
-            service.drivers().remove(&id);
+            service.drive_state().drivers.remove(&id);
             let _ = done.send(true);
         });
     }
