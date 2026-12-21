@@ -207,6 +207,7 @@ fn tool_result(events: &[Event], tool: &str) -> String {
         .unwrap_or_else(|| panic!("no result for '{tool}' in {events:#?}"))
 }
 
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn a_rewrite_into_a_protected_git_path_is_refused() {
     let workspace = Workspace::new();
@@ -294,6 +295,7 @@ async fn a_rewrite_into_a_command_is_refused_when_commands_are_off() {
     );
 }
 
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn an_innocent_rewrite_still_runs() {
     // The policy judges the rewrite; it does not distrust rewriting. Without

@@ -286,8 +286,7 @@ mod tests {
     fn runtime() -> Arc<Runtime> {
         Arc::new(
             Runtime::builder()
-                .with_base_url("http://127.0.0.1:1/v1")
-                .with_api_key("test-key")
+                .with_provider_instance(crate::offline::StubProvider)
                 .with_ephemeral_history()
                 .build()
                 .expect("builds"),

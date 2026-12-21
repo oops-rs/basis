@@ -8,6 +8,9 @@
 //! This is the harness `docs/p0-groundwork.md` §4a records as already shipped
 //! in mentra; basis's tests are its first consumer.
 
+#[path = "support/lookup.rs"]
+mod lookup;
+
 use std::path::PathBuf;
 
 use basis::{
@@ -275,12 +278,13 @@ async fn tool_calls_appear_on_the_stream_with_parsed_input() {
         .model("mock-model", "openai")
         .with_policy(RuntimePolicy::permissive())
         .tool_calls(vec![MockToolCall::new(
-            "files",
-            serde_json::json!({"operations": [{"op": "list", "path": "."}]}),
+            "lookup",
+            serde_json::json!({"path":"AGENTS.md"}),
         )])
         .text("listed")
         .build()
         .expect("mock runtime builds");
+    mock.runtime().register_tool(lookup::tool());
     let session = mock
         .runtime()
         .create_session_with_config(
@@ -299,7 +303,7 @@ async fn tool_calls_appear_on_the_stream_with_parsed_input() {
     let mut prepared = prepare_with_session(
         session,
         workspace.path(),
-        "list the files",
+        "read the rules",
         &context(),
         "openai",
         "mock-model",
@@ -321,9 +325,9 @@ async fn tool_calls_appear_on_the_stream_with_parsed_input() {
         })
         .expect("a tool was queued");
 
-    assert_eq!(queued.0, "files");
+    assert_eq!(queued.0, "lookup");
     assert_eq!(
-        queued.1["operations"][0]["op"], "list",
+        queued.1["path"], "AGENTS.md",
         "tool input must arrive as JSON, not a JSON-encoded string"
     );
 
@@ -342,7 +346,7 @@ async fn tool_calls_appear_on_the_stream_with_parsed_input() {
 
     assert_eq!(completed.0, "tool-1");
     assert_eq!(
-        completed.1, "files",
+        completed.1, "lookup",
         "completion must name its tool (oops-rs/mentra#9)"
     );
     assert!(!completed.2, "the scripted call should succeed");

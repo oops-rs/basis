@@ -309,12 +309,6 @@ fn assert_registry_categories(registered: &BTreeSet<String>) {
         "shell",
         "background_run",
         "check_background",
-        "read",
-        "ls",
-        "grep",
-        "glob",
-        "write",
-        "edit",
         "compact",
         "memory_search",
         "memory_pin",
@@ -332,6 +326,13 @@ fn assert_registry_categories(registered: &BTreeSet<String>) {
         assert!(
             registered.contains(name),
             "registered roster omitted {name}"
+        );
+    }
+    for file in ["read", "ls", "grep", "glob", "write", "edit"] {
+        assert_eq!(
+            registered.contains(file),
+            cfg!(feature = "builtin-files"),
+            "{file}"
         );
     }
     assert!(

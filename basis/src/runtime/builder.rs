@@ -259,7 +259,11 @@ impl Default for RuntimeBuilder {
             responses_transport: None,
             responses_state_mode: None,
             wire: Wire::ChatCompletions,
-            file_tools: FileToolProfile::Split,
+            file_tools: if cfg!(feature = "builtin-files") {
+                FileToolProfile::Split
+            } else {
+                FileToolProfile::None
+            },
             command_environment: BTreeMap::new(),
             hop: 0,
             command_targets: CommandTargets::new(),

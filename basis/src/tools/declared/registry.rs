@@ -203,8 +203,7 @@ mod tests {
     fn runtime() -> Arc<Runtime> {
         Arc::new(
             Runtime::builder()
-                .with_base_url("http://127.0.0.1:1/v1")
-                .with_api_key("test-key")
+                .with_provider_instance(crate::offline::StubProvider)
                 .with_ephemeral_history()
                 .build()
                 .expect("builds"),
@@ -288,8 +287,7 @@ mod tests {
         // it was not is the bug this closes.
         let runtime = Arc::new(
             Runtime::builder()
-                .with_base_url("http://127.0.0.1:1/v1")
-                .with_api_key("test-key")
+                .with_provider_instance(crate::offline::StubProvider)
                 .with_ephemeral_history()
                 .with_command_environment("NOUS_URL", "http://nous.internal")
                 .build()
@@ -340,13 +338,8 @@ mod tests {
 
     #[test]
     fn a_manifest_cannot_take_over_a_mentra_builtin_either() {
-        // Any registered name, not only basis's own. `edit` rather than the
-        // `files` this used to name, because a basis runtime now offers
-        // mentra's split file tools — the rule is unchanged, the roster it
-        // reads is the thing that moved
-        // (`RuntimeBuilder::with_file_tools`).
         let runtime = runtime();
-        let sources = [source("/repo/.basis/tools.json", &["edit"])];
+        let sources = [source("/repo/.basis/tools.json", &["compact"])];
 
         let error = DeclaredTools::register(
             runtime,

@@ -5,10 +5,7 @@
 //! ordering, the compatible provider — moved with them, to
 //! `runtime/builder/tests.rs`.
 
-use mentra::{
-    ContentBlock,
-    test::{MockRuntime, MockToolCall},
-};
+use mentra::{ContentBlock, test::MockRuntime};
 
 use crate::context::{ContextDocument, ContextScope};
 use crate::memory::{Memory, MemoryKind};
@@ -370,8 +367,7 @@ async fn the_default_roster_is_exactly_this() {
     //
     // Sorted, because `mentra::Runtime::tools` sorts by name.
     let runtime = crate::runtime::Runtime::builder()
-        .with_base_url("http://127.0.0.1:1/v1")
-        .with_api_key("test-key")
+        .with_provider_instance(crate::offline::StubProvider)
         .with_ephemeral_history()
         .build()
         .expect("builds offline");
@@ -385,23 +381,21 @@ async fn the_default_roster_is_exactly_this() {
         .filter(|name| agent.tool_profile.allows(name))
         .collect::<Vec<_>>();
 
-    assert_eq!(
-        offered,
-        [
-            // mentra's compaction intrinsic.
+    let expected = if cfg!(feature = "builtin-files") {
+        vec![
             "compact",
-            // mentra's split file tools (`RuntimeBuilder::with_file_tools`).
             "edit",
             "glob",
             "grep",
             "ls",
             "read",
-            // basis's own, and ADR-0016's one door.
             crate::tools::SPAWN,
             "write",
-        ],
-        "the model's whole API, in one place"
-    );
+        ]
+    } else {
+        vec!["compact", crate::tools::SPAWN]
+    };
+    assert_eq!(offered, expected);
 
     // Registered later rather than at build — mentra registers `load_skill`
     // when a skill loader is installed — so it cannot appear above, and its
@@ -540,8 +534,7 @@ fn model_inputs_are_mutually_exclusive_and_last_call_wins() {
 async fn a_shared_runtime_is_the_one_the_workspace_borrows() {
     let runtime = Arc::new(
         crate::runtime::Runtime::builder()
-            .with_base_url("http://127.0.0.1:1/v1")
-            .with_api_key("test-key")
+            .with_provider_instance(crate::offline::StubProvider)
             .with_ephemeral_history()
             .build()
             .expect("builds offline"),
@@ -634,6 +627,7 @@ fn with_compaction_returns_a_new_builder() {
 /// A workspace holding five files a model would read before it edits anything,
 /// each one long enough to be worth eliding — mentra blanks a tool result over
 /// 100 bytes — and each carrying a marker no other file has.
+#[cfg(feature = "builtin-files")]
 fn workspace_of_five_files() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
 
@@ -649,12 +643,13 @@ fn workspace_of_five_files() -> tempfile::TempDir {
 }
 
 /// One tool-calling turn per file, then the sentence the model ends on.
+#[cfg(feature = "builtin-files")]
 fn reading_all_five() -> MockRuntime {
     let mut builder = MockRuntime::builder().model("mock-model", "openai");
 
     for index in 1..=5 {
         builder = builder.tool_calls(vec![
-            MockToolCall::new(
+            mentra::test::MockToolCall::new(
                 "files",
                 serde_json::json!({
                     "operations": [{
@@ -673,6 +668,7 @@ fn reading_all_five() -> MockRuntime {
         .expect("the mock runtime builds")
 }
 
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn every_tool_result_the_model_read_is_still_in_front_of_it() {
     // The invariant this pins. A finite `keep_recent_tool_results` replaces
@@ -726,8 +722,7 @@ fn offline(path: &Path) -> WorkspaceBuilder {
     Workspace::builder(path)
         .with_runtime_builder(
             RuntimeBuilder::default()
-                .with_base_url("http://127.0.0.1:1/v1")
-                .with_api_key("test-key")
+                .with_provider_instance(crate::offline::StubProvider)
                 .with_ephemeral_history(),
         )
         .with_model(ModelSelector::Id("test-model".to_string()))

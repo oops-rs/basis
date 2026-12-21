@@ -33,7 +33,8 @@ use mentra::{
     },
     runtime::VolatileRuntimeStore,
 };
-use serde_json::json;
+#[path = "support/write_note.rs"]
+mod write_note;
 
 /// A steered turn must end at a boundary. Exceeding this means a decision was
 /// never consulted and the script ran to its end instead.
@@ -119,6 +120,7 @@ fn scripted(
     };
 
     let runtime = Runtime::builder()
+        .with_tool(write_note::tool())
         .with_provider_instance(provider)
         // Nothing here is read back after the run, so the history has nowhere
         // to be: mentra's in-memory store keeps this suite off the disk apart
@@ -135,15 +137,7 @@ fn scripted(
 /// The round every tool-shaped script opens with: one committed write, so a
 /// stop that lands after it has real kept work to point at.
 fn write_round() -> Vec<ContentBlock> {
-    vec![ContentBlock::ToolUse {
-        id: "call-0".to_string(),
-        name: "files".to_string(),
-        input: json!({
-            "operations": [
-                { "op": "create", "path": "made.txt", "content": "hi" }
-            ]
-        }),
-    }]
+    vec![write_note::call()]
 }
 
 fn session(runtime: &Runtime, workspace: &Path, model: ModelInfo) -> Session {

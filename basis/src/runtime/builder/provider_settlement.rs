@@ -1,12 +1,15 @@
 //! Resolve a single provider source and register it with Mentra.
 
-use super::{GatewayRingSpec, Wire, gateway_ring};
-use crate::{error::RunError, provider, runtime::credential::Credential};
-use mentra::{
-    BuiltinProvider, Provider, ProviderId,
-    provider_core::{AuthScheme, responses, responses::ResponsesProvider},
-};
+use super::{GatewayRingSpec, Wire};
+use crate::{error::RunError, provider};
+use mentra::{BuiltinProvider, Provider, ProviderId};
 use std::sync::Arc;
+#[cfg(feature = "http-providers")]
+use {
+    super::gateway_ring,
+    crate::runtime::credential::Credential,
+    mentra::provider_core::{AuthScheme, responses, responses::ResponsesProvider},
+};
 
 /// Where the provider a runtime runs on came from: an instance the host
 /// constructed, a ring of gateways basis builds members for, or basis's
@@ -18,10 +21,12 @@ pub(super) enum ProviderSource {
     /// The members are built at assembly, in `wire`, under `provider`'s id —
     /// the two things a ring still reads from the builder, exactly as a lone
     /// base URL does.
+    #[cfg(feature = "http-providers")]
     Ring {
         spec: GatewayRingSpec,
         provider: BuiltinProvider,
     },
+    #[cfg(feature = "http-providers")]
     Resolved(provider::ProviderChoice),
 }
 
@@ -79,6 +84,13 @@ pub(super) fn settle(
             }
             Ok(ProviderSource::Host(host))
         }
+        #[cfg(not(feature = "http-providers"))]
+        (None, _) => {
+            // No credential lookup in a build that cannot use an endpoint.
+            let _ = (lookup, config_gateway_ring, unstated_ring);
+            Err(provider::ProviderError::HttpProvidersDisabled.into())
+        }
+        #[cfg(feature = "http-providers")]
         (None, Some(spec)) => {
             for (also_set, knob) in [
                 (base_url.is_some(), "with_base_url"),
@@ -93,6 +105,7 @@ pub(super) fn settle(
                 provider: provider.unwrap_or(provider::DEFAULT_COMPATIBLE_PROVIDER),
             })
         }
+        #[cfg(feature = "http-providers")]
         (None, None) => {
             let data_ring = match (&base_url, config_gateway_ring) {
                 (Some(_), _) => None,
@@ -141,6 +154,8 @@ pub(super) fn assemble(
     wire: Wire,
     request_fields: serde_json::Map<String, serde_json::Value>,
 ) -> Result<(mentra::Runtime, ProviderId), RunError> {
+    #[cfg(not(feature = "http-providers"))]
+    let _ = wire;
     let builder = match source {
         ProviderSource::Host(_) if !request_fields.is_empty() => {
             return Err(provider::ProviderError::AmbiguousProviderSource {
@@ -149,9 +164,11 @@ pub(super) fn assemble(
             .into());
         }
         ProviderSource::Host(host) => builder.with_provider_instance(host),
+        #[cfg(feature = "http-providers")]
         ProviderSource::Ring { spec, provider } => builder.with_provider_instance(
             gateway_ring::assemble(spec, provider, wire, &request_fields)?,
         ),
+        #[cfg(feature = "http-providers")]
         ProviderSource::Resolved(choice) => match choice.base_url {
             Some(url) => builder.with_provider_instance(endpoint(
                 choice.provider,
@@ -180,6 +197,7 @@ pub(super) fn assemble(
 
 /// A single endpoint and a ring member share URL, authentication and wire
 /// handling. Only the ring overlays per-member fields and model prefixes.
+#[cfg(feature = "http-providers")]
 pub(super) fn endpoint(
     provider: BuiltinProvider,
     base_url: &str,
@@ -219,6 +237,7 @@ pub(super) fn endpoint(
 /// another: it is filed under the resolved id so that `--provider …
 /// --base-url …` finds its model rather than failing at the first turn under
 /// a name nobody registered.
+#[cfg(feature = "http-providers")]
 pub(super) fn responses_provider(
     provider: BuiltinProvider,
     base_url: &str,

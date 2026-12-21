@@ -12,6 +12,8 @@
 #![cfg(feature = "a2a")]
 
 mod live;
+#[path = "../support/offline.rs"]
+mod offline_provider;
 mod resolver;
 mod routing;
 mod shadow;
@@ -189,8 +191,7 @@ async fn discovery_off_still_connects_a_supplied_agent_and_reads_no_file() {
     let workspace = Workspace::builder(dir.path())
         .with_runtime_builder(
             Runtime::builder()
-                .with_base_url("http://127.0.0.1:1/v1")
-                .with_api_key("test-key")
+                .with_provider_instance(offline_provider::StubProvider)
                 .with_ephemeral_history(),
         )
         .with_model(ModelSelector::Id("test-model".to_string()))

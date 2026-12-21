@@ -4,23 +4,27 @@
 //! `workspace/builder/tests.rs` — where most of these lived before ADR-0018
 //! moved the knobs they exercise.
 
-use std::borrow::Cow;
-use std::collections::BTreeMap;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::thread;
-
-use mentra::{Provider, provider_core::AuthScheme};
+#[cfg(feature = "http-providers")]
+use {
+    super::provider_settlement::responses_provider,
+    crate::runtime::credential::Credential,
+    mentra::provider_core::AuthScheme,
+    std::{
+        borrow::Cow,
+        collections::BTreeMap,
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+        thread,
+    },
+};
 
 use super::*;
+use crate::provider;
 use crate::runtime::GatewayRingPolicy;
 use crate::runtime::ProviderRetry;
 use crate::tools::SPAWN;
-use crate::{provider, runtime::credential::Credential};
-// `provider_settlement` is private to `builder.rs`, visible here for the same
-// reason the rest of it is: `tests.rs` is `builder`'s own submodule.
-use provider_settlement::responses_provider;
 
+#[cfg(feature = "http-providers")]
 fn read_http_request(stream: &mut TcpStream) -> String {
     let mut bytes = Vec::new();
     let mut buffer = [0_u8; 4096];
@@ -56,6 +60,7 @@ fn read_http_request(stream: &mut TcpStream) -> String {
     String::from_utf8(bytes).expect("request should be utf8")
 }
 
+#[cfg(feature = "http-providers")]
 fn spawn_two_response_server() -> (String, thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
     let address = listener.local_addr().expect("read server address");
@@ -94,6 +99,7 @@ fn spawn_two_response_server() -> (String, thread::JoinHandle<Vec<String>>) {
 }
 
 #[tokio::test]
+#[cfg(feature = "http-providers")]
 async fn a_responses_endpoint_skips_automatic_previous_response_id_chaining() {
     let (base_url, handle) = spawn_two_response_server();
     let provider = responses_provider(
@@ -221,8 +227,7 @@ fn the_default_snapshot_directory_is_the_one_mentra_would_have_used() {
     // where it always did, or an upgrade would strand every transcript already
     // written.
     let built = RuntimeBuilder::default()
-        .with_base_url("http://127.0.0.1:1/v1")
-        .with_api_key("test-key")
+        .with_provider_instance(StubProvider)
         .build();
 
     match built {
@@ -379,8 +384,7 @@ fn a_host_tool_reaches_mentras_own_registry() {
     // The whole point of `with_tool`: a type basis never defined, carried
     // through build() by value, ends up exactly where `spawn` does.
     let runtime = RuntimeBuilder::default()
-        .with_base_url("http://127.0.0.1:1/v1")
-        .with_api_key("test-key")
+        .with_provider_instance(StubProvider)
         .with_ephemeral_history()
         .with_tool(Echo("host_echo"))
         .build()
@@ -400,8 +404,7 @@ fn a_host_tool_reaches_mentras_own_registry() {
 #[test]
 fn host_tools_register_in_the_order_they_were_added() {
     let runtime = RuntimeBuilder::default()
-        .with_base_url("http://127.0.0.1:1/v1")
-        .with_api_key("test-key")
+        .with_provider_instance(StubProvider)
         .with_ephemeral_history()
         .with_tool(Echo("first"))
         .with_tool(Echo("second"))
@@ -423,8 +426,7 @@ fn a_host_tool_named_spawn_fails_build_naming_the_collision() {
     // which would hand a host tool named `spawn` every rule an operator ever
     // wrote about commands and delegation, silently. `build` refuses instead.
     let error = RuntimeBuilder::default()
-        .with_base_url("http://127.0.0.1:1/v1")
-        .with_api_key("test-key")
+        .with_provider_instance(StubProvider)
         .with_ephemeral_history()
         .with_tool(Echo(SPAWN))
         .build()
@@ -440,8 +442,7 @@ fn two_host_tools_sharing_a_name_also_collide() {
     // second of two host tools sharing a name loses exactly as it would
     // against one of basis's own.
     let error = RuntimeBuilder::default()
-        .with_base_url("http://127.0.0.1:1/v1")
-        .with_api_key("test-key")
+        .with_provider_instance(StubProvider)
         .with_ephemeral_history()
         .with_tool(Echo("duplicate"))
         .with_tool(Echo("duplicate"))
@@ -451,6 +452,7 @@ fn two_host_tools_sharing_a_name_also_collide() {
     assert!(error.to_string().contains("duplicate"), "{error}");
 }
 
+#[cfg(feature = "http-providers")]
 #[test]
 fn a_shared_runtime_resolves_its_provider_without_the_network() {
     // `build` is sync, so everything it does must be local: credential
@@ -476,6 +478,7 @@ fn a_shared_runtime_resolves_its_provider_without_the_network() {
 /// `build` — so it is asserted where it is decided. A *named* provider beside
 /// a base URL is what distinguishes it: `openai` is the id an unnamed one
 /// resolves to anyway, so it would pass whatever the code did.
+#[cfg(feature = "http-providers")]
 #[test]
 fn a_custom_endpoint_is_filed_under_the_provider_the_choice_resolved() {
     for wire in [Wire::ChatCompletions, Wire::Responses] {
@@ -508,6 +511,7 @@ fn a_custom_endpoint_is_filed_under_the_provider_the_choice_resolved() {
 /// which takes the same `Option` and is pinned end to end in
 /// `basis/tests/workspace.rs`.)
 #[test]
+#[cfg(feature = "http-providers")]
 fn a_responses_endpoint_without_a_key_is_not_asked_to_bear_one() {
     let responses = responses_provider(
         BuiltinProvider::OpenAI,
@@ -521,6 +525,7 @@ fn a_responses_endpoint_without_a_key_is_not_asked_to_bear_one() {
 }
 
 #[test]
+#[cfg(feature = "http-providers")]
 fn a_responses_endpoint_with_a_key_bears_it() {
     let responses = responses_provider(
         BuiltinProvider::OpenAI,
@@ -535,6 +540,7 @@ fn a_responses_endpoint_with_a_key_bears_it() {
 
 /// A local preset resolves with no key at all, and the runtime builds on it
 /// offline exactly as a keyed preset does.
+#[cfg(feature = "http-providers")]
 #[test]
 fn a_local_preset_builds_without_a_key() {
     let runtime = RuntimeBuilder::default()
@@ -546,32 +552,7 @@ fn a_local_preset_builds_without_a_key() {
     assert_eq!(runtime.provider(), "ollama");
 }
 
-/// The smallest provider a host could hand to
-/// [`RuntimeBuilder::with_provider_instance`]. Its stream is never driven
-/// here — what these tests pin is selection, refusal and identity; the
-/// end-to-end streaming case is `tests/provider_instance.rs`, written against
-/// `basis` alone so the authoring re-exports are enforced by compilation.
-struct StubProvider;
-
-#[crate::async_trait]
-impl Provider for StubProvider {
-    fn descriptor(&self) -> mentra::ProviderDescriptor {
-        mentra::ProviderDescriptor::new("stub")
-    }
-
-    async fn list_models(&self) -> Result<Vec<mentra::ModelInfo>, mentra::ProviderError> {
-        Ok(vec![mentra::ModelInfo::new("stub-model", "stub")])
-    }
-
-    async fn stream(
-        &self,
-        _request: mentra::Request<'_>,
-    ) -> Result<mentra::ProviderEventStream, mentra::ProviderError> {
-        Err(mentra::ProviderError::UnsupportedCapability(
-            "this stub is never streamed".to_string(),
-        ))
-    }
-}
+use crate::offline::StubProvider;
 
 /// An instance is an answer: nothing is resolved, nothing is read from the
 /// environment, and the runtime is registered — and reported — under the id
@@ -675,8 +656,7 @@ fn a_supplied_instance_is_named_in_the_debug_view() {
 
 fn offline() -> RuntimeBuilder {
     RuntimeBuilder::default()
-        .with_base_url("http://127.0.0.1:1/v1")
-        .with_api_key("test-key")
+        .with_provider_instance(StubProvider)
         .with_ephemeral_history()
 }
 
@@ -784,8 +764,7 @@ fn the_retry_schedule_is_named_in_the_debug_view() {
 async fn workspace_on(runtime: std::sync::Arc<Runtime>, root: &Path) -> crate::Workspace {
     crate::Workspace::builder(root)
         .with_runtime(runtime)
-        // An id rather than `NewestAvailable`, which would ask the provider
-        // for a model list and so reach the closed port `offline()` names.
+        // Pin a model ID so the fixture needs no catalog discovery.
         .with_model(ModelSelector::Id("test-model".to_string()))
         .with_context(crate::ContextConfig {
             file_name: "AGENTS.md".to_string(),
@@ -965,16 +944,17 @@ fn registered(runtime: &Runtime) -> Vec<String> {
 }
 
 #[test]
-fn the_model_is_offered_the_split_file_tools_by_default() {
+fn the_default_tool_roster_tracks_the_file_feature() {
     // basis's opinion, not mentra's default. The six names are what models in
     // this class are trained on; the `files` they replace was one tool with a
     // nine-variant `oneOf` for its `operations` array, and no `glob` at all.
     let names = registered(&offline().build().expect("builds offline"));
 
     for split in ["read", "ls", "grep", "glob", "write", "edit"] {
-        assert!(
+        assert_eq!(
             names.iter().any(|name| name == split),
-            "{split} must be registered: {names:?}"
+            cfg!(feature = "builtin-files"),
+            "{split} in {names:?}"
         );
     }
     assert!(
@@ -983,6 +963,7 @@ fn the_model_is_offered_the_split_file_tools_by_default() {
     );
 }
 
+#[cfg(feature = "builtin-files")]
 #[test]
 fn a_host_whose_rules_name_files_can_keep_the_batched_tool() {
     // The migration path the default costs: `hooks.json` matchers and
@@ -1016,8 +997,11 @@ fn the_last_word_about_the_file_tools_is_the_one_that_counts() {
     assert_eq!(builder.file_tools, FileToolProfile::Both);
     assert_eq!(
         RuntimeBuilder::default().file_tools,
-        FileToolProfile::Split,
-        "a fresh builder offers the split tools"
+        if cfg!(feature = "builtin-files") {
+            FileToolProfile::Split
+        } else {
+            FileToolProfile::None
+        }
     );
 }
 
@@ -1130,6 +1114,7 @@ fn a_config_beats_the_environment_by_being_asked_for() {
 /// workspace, and the write is exercised through a real session rather than
 /// asserted against the policy struct, because mentra's authorization is
 /// `pub(crate)` and what basis promises is the tool call landing.
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn a_write_tool_reaches_the_memory_root_the_policy_names() {
     use mentra::{
@@ -1193,6 +1178,7 @@ async fn a_write_tool_reaches_the_memory_root_the_policy_names() {
 
 /// The control: the same write with no memory roots stays refused, so the
 /// grant above is the roots' doing and not a loosened workspace bound.
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn without_the_roots_the_same_write_is_refused() {
     use mentra::{
@@ -1257,6 +1243,7 @@ async fn without_the_roots_the_same_write_is_refused() {
 /// A ring is the endpoint answer, so the other two endpoint knobs are refused
 /// beside it by name — in either order, like the instance case above — and
 /// so is a ring beside an instance, which is two whole answers.
+#[cfg(feature = "http-providers")]
 #[test]
 fn a_gateway_ring_beside_another_endpoint_answer_is_refused_by_name() {
     let member = || GatewayMember::new("http://127.0.0.1:1/v1");
@@ -1295,6 +1282,7 @@ fn a_gateway_ring_beside_another_endpoint_answer_is_refused_by_name() {
     }
 }
 
+#[cfg(feature = "http-providers")]
 #[test]
 fn an_empty_gateway_ring_is_refused_rather_than_resolved_from_the_environment() {
     let error = RuntimeBuilder::default()
@@ -1312,6 +1300,7 @@ fn an_empty_gateway_ring_is_refused_rather_than_resolved_from_the_environment() 
 /// A ring reads `with_provider` for the id its models are filed under and
 /// `with_wire` for how its members are spoken to, exactly as one base URL
 /// does; the runtime reports one provider, and it is the ring's.
+#[cfg(feature = "http-providers")]
 #[test]
 fn a_gateway_ring_is_filed_under_the_named_provider_on_either_wire() {
     for wire in [Wire::ChatCompletions, Wire::Responses] {
@@ -1343,6 +1332,7 @@ fn a_gateway_ring_is_filed_under_the_named_provider_on_either_wire() {
 
 /// A member's URL is taken as published, the way `with_base_url` takes one,
 /// and a URL that is not one is refused at build with the same error.
+#[cfg(feature = "http-providers")]
 #[test]
 fn a_gateway_members_url_is_normalized_like_a_base_url() {
     let error = RuntimeBuilder::default()
@@ -1384,6 +1374,7 @@ fn the_ring_knobs_compose_in_any_order() {
 
 /// A policy or an observer without members is not a ring: resolution runs as
 /// if neither had been said, so a base URL beside them is not refused.
+#[cfg(feature = "http-providers")]
 #[test]
 fn a_ring_policy_alone_says_nothing() {
     let runtime = RuntimeBuilder::default()
@@ -1397,190 +1388,219 @@ fn a_ring_policy_alone_says_nothing() {
     assert_eq!(runtime.provider(), "openai");
 }
 
-/// Settles `builder` against an environment fixed by the test.
-fn settled(
-    builder: RuntimeBuilder,
-    vars: &'static [(&'static str, &'static str)],
-) -> Result<provider_settlement::ProviderSource, RunError> {
-    provider_settlement::settle(
-        provider_settlement::Answers {
-            host_provider: builder.host_provider,
-            gateway_ring: builder.gateway_ring,
-            config_gateway_ring: builder.config_gateway_ring,
-            provider: builder.provider,
-            base_url: builder.base_url,
-            api_key: builder.api_key,
-        },
-        &move |name| {
-            vars.iter()
-                .find(|(var, _)| *var == name)
-                .map(|(_, value)| (*value).to_string())
-        },
-    )
-}
-
-fn ring_members(source: &provider_settlement::ProviderSource) -> Option<Vec<String>> {
-    match source {
-        provider_settlement::ProviderSource::Ring { spec, .. } => Some(
-            spec.members
-                .iter()
-                .flatten()
-                .map(|member| member.base_url().to_string())
-                .collect(),
-        ),
-        _ => None,
-    }
-}
-
-fn file_ring(urls: &[&str], policy: Option<GatewayRingPolicy>) -> crate::Config {
-    crate::Config {
-        gateways: Some(crate::Setting {
-            value: crate::GatewayRingConfig {
-                members: urls.iter().map(|url| GatewayMember::new(*url)).collect(),
-                policy,
+#[cfg(feature = "http-providers")]
+mod endpoints {
+    use super::*;
+    /// Settles `builder` against an environment fixed by the test.
+    fn settled(
+        builder: RuntimeBuilder,
+        vars: &'static [(&'static str, &'static str)],
+    ) -> Result<provider_settlement::ProviderSource, RunError> {
+        provider_settlement::settle(
+            provider_settlement::Answers {
+                host_provider: builder.host_provider,
+                gateway_ring: builder.gateway_ring,
+                config_gateway_ring: builder.config_gateway_ring,
+                provider: builder.provider,
+                base_url: builder.base_url,
+                api_key: builder.api_key,
             },
-            path: "/home/me/.config/basis/config.json".into(),
-            scope: crate::ContextScope::Global,
-        }),
-        ..crate::Config::default()
+            &move |name| {
+                vars.iter()
+                    .find(|(var, _)| *var == name)
+                    .map(|(_, value)| (*value).to_string())
+            },
+        )
     }
-}
 
-#[test]
-fn a_files_ring_answers_when_the_code_named_no_endpoint() {
-    let config = file_ring(&["http://a/v1", "http://b/v1"], None);
+    fn ring_members(source: &provider_settlement::ProviderSource) -> Option<Vec<String>> {
+        match source {
+            provider_settlement::ProviderSource::Ring { spec, .. } => Some(
+                spec.members
+                    .iter()
+                    .flatten()
+                    .map(|member| member.base_url().to_string())
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
 
-    let source = settled(RuntimeBuilder::default().with_config(&config), &[]).expect("settles");
+    fn file_ring(urls: &[&str], policy: Option<GatewayRingPolicy>) -> crate::Config {
+        crate::Config {
+            gateways: Some(crate::Setting {
+                value: crate::GatewayRingConfig {
+                    members: urls.iter().map(|url| GatewayMember::new(*url)).collect(),
+                    policy,
+                },
+                path: "/home/me/.config/basis/config.json".into(),
+                scope: crate::ContextScope::Global,
+            }),
+            ..crate::Config::default()
+        }
+    }
 
-    assert_eq!(
-        ring_members(&source),
-        Some(vec!["http://a/v1".to_string(), "http://b/v1".to_string()])
-    );
-}
+    #[test]
+    fn a_files_ring_answers_when_the_code_named_no_endpoint() {
+        let config = file_ring(&["http://a/v1", "http://b/v1"], None);
 
-#[test]
-fn a_hosts_base_url_leaves_a_files_ring_unread_in_either_order() {
-    let config = file_ring(&["http://a/v1"], None);
+        let source = settled(RuntimeBuilder::default().with_config(&config), &[]).expect("settles");
 
-    for builder in [
-        RuntimeBuilder::default()
-            .with_config(&config)
-            .with_base_url("http://host/v1"),
-        RuntimeBuilder::default()
-            .with_base_url("http://host/v1")
-            .with_config(&config),
-    ] {
-        let source = settled(builder, &[]).expect("not refused as a base URL beside a ring");
+        assert_eq!(
+            ring_members(&source),
+            Some(vec!["http://a/v1".to_string(), "http://b/v1".to_string()])
+        );
+    }
 
+    #[test]
+    fn a_hosts_base_url_leaves_a_files_ring_unread_in_either_order() {
+        let config = file_ring(&["http://a/v1"], None);
+
+        for builder in [
+            RuntimeBuilder::default()
+                .with_config(&config)
+                .with_base_url("http://host/v1"),
+            RuntimeBuilder::default()
+                .with_base_url("http://host/v1")
+                .with_config(&config),
+        ] {
+            let source = settled(builder, &[]).expect("not refused as a base URL beside a ring");
+
+            assert!(matches!(
+                source,
+                provider_settlement::ProviderSource::Resolved(choice)
+                    if choice.base_url.as_deref() == Some("http://host/")
+            ));
+        }
+    }
+
+    #[test]
+    fn a_hosts_ring_leaves_a_files_ring_unread() {
+        let config = file_ring(&["http://file/v1"], None);
+
+        let source = settled(
+            RuntimeBuilder::default()
+                .with_config(&config)
+                .with_gateway_ring([GatewayMember::new("http://host/v1")]),
+            &[],
+        )
+        .expect("settles");
+
+        assert_eq!(
+            ring_members(&source),
+            Some(vec!["http://host/v1".to_string()])
+        );
+    }
+
+    #[test]
+    fn a_hosts_policy_outranks_a_files_and_a_files_fills_an_unsaid_one() {
+        let fast = GatewayRingPolicy::default().with_failure_threshold(1);
+        let config = file_ring(&["http://a/v1"], Some(fast));
+        let policy_of = |source: provider_settlement::ProviderSource| match source {
+            provider_settlement::ProviderSource::Ring { spec, .. } => spec.policy,
+            _ => panic!("a ring"),
+        };
+
+        let host_said = settled(
+            RuntimeBuilder::default()
+                .with_gateway_ring_policy(GatewayRingPolicy::sticky())
+                .with_config(&config),
+            &[],
+        )
+        .expect("settles");
+        let host_silent =
+            settled(RuntimeBuilder::default().with_config(&config), &[]).expect("settles");
+
+        assert_eq!(policy_of(host_said), Some(GatewayRingPolicy::sticky()));
+        assert_eq!(policy_of(host_silent), Some(fast));
+    }
+
+    #[test]
+    fn the_environment_states_a_ring_when_nothing_else_did() {
+        const RING: &str = r#"[{"base_url": "http://a/v1"}, {"base_url": "http://b/v1"}]"#;
+
+        let source =
+            settled(RuntimeBuilder::default(), &[("BASIS_GATEWAYS", RING)]).expect("settles");
+        assert_eq!(ring_members(&source).map(|members| members.len()), Some(2));
+
+        // A file outranks the environment, and a base URL in code outranks both.
+        let from_file = settled(
+            RuntimeBuilder::default().with_config(&file_ring(&["http://file/v1"], None)),
+            &[("BASIS_GATEWAYS", RING)],
+        )
+        .expect("settles");
+        assert_eq!(
+            ring_members(&from_file),
+            Some(vec!["http://file/v1".to_string()])
+        );
+        let from_code = settled(
+            RuntimeBuilder::default().with_base_url("http://host/v1"),
+            &[("BASIS_GATEWAYS", RING)],
+        )
+        .expect("settles");
+        assert!(ring_members(&from_code).is_none());
+    }
+
+    #[test]
+    fn an_environment_ring_beside_a_base_url_variable_or_a_key_in_code_is_refused() {
+        const RING: &str = r#"[{"base_url": "http://a/v1"}]"#;
+
+        let beside_url = settled(
+            RuntimeBuilder::default(),
+            &[("BASIS_GATEWAYS", RING), ("OPENAI_BASE_URL", "http://b/v1")],
+        );
         assert!(matches!(
-            source,
-            provider_settlement::ProviderSource::Resolved(choice)
-                if choice.base_url.as_deref() == Some("http://host/")
+            beside_url,
+            Err(RunError::Provider(
+                provider::ProviderError::GatewaysBesideBaseUrl {
+                    var: "OPENAI_BASE_URL"
+                }
+            ))
+        ));
+
+        let beside_key = settled(
+            RuntimeBuilder::default().with_api_key("k"),
+            &[("BASIS_GATEWAYS", RING)],
+        );
+        assert!(matches!(
+            beside_key,
+            Err(RunError::Provider(
+                provider::ProviderError::AmbiguousProviderSource {
+                    knob: "with_api_key"
+                }
+            ))
+        ));
+
+        let malformed = settled(RuntimeBuilder::default(), &[("BASIS_GATEWAYS", "[")]);
+        assert!(matches!(
+            malformed,
+            Err(RunError::Provider(
+                provider::ProviderError::InvalidGateways { .. }
+            ))
         ));
     }
 }
-
+#[cfg(not(feature = "http-providers"))]
 #[test]
-fn a_hosts_ring_leaves_a_files_ring_unread() {
-    let config = file_ring(&["http://file/v1"], None);
-
-    let source = settled(
-        RuntimeBuilder::default()
-            .with_config(&config)
-            .with_gateway_ring([GatewayMember::new("http://host/v1")]),
-        &[],
-    )
-    .expect("settles");
-
-    assert_eq!(
-        ring_members(&source),
-        Some(vec!["http://host/v1".to_string()])
-    );
-}
-
-#[test]
-fn a_hosts_policy_outranks_a_files_and_a_files_fills_an_unsaid_one() {
-    let fast = GatewayRingPolicy::default().with_failure_threshold(1);
-    let config = file_ring(&["http://a/v1"], Some(fast));
-    let policy_of = |source: provider_settlement::ProviderSource| match source {
-        provider_settlement::ProviderSource::Ring { spec, .. } => spec.policy,
-        _ => panic!("a ring"),
-    };
-
-    let host_said = settled(
-        RuntimeBuilder::default()
-            .with_gateway_ring_policy(GatewayRingPolicy::sticky())
-            .with_config(&config),
-        &[],
-    )
-    .expect("settles");
-    let host_silent =
-        settled(RuntimeBuilder::default().with_config(&config), &[]).expect("settles");
-
-    assert_eq!(policy_of(host_said), Some(GatewayRingPolicy::sticky()));
-    assert_eq!(policy_of(host_silent), Some(fast));
-}
-
-#[test]
-fn the_environment_states_a_ring_when_nothing_else_did() {
-    const RING: &str = r#"[{"base_url": "http://a/v1"}, {"base_url": "http://b/v1"}]"#;
-
-    let source = settled(RuntimeBuilder::default(), &[("BASIS_GATEWAYS", RING)]).expect("settles");
-    assert_eq!(ring_members(&source).map(|members| members.len()), Some(2));
-
-    // A file outranks the environment, and a base URL in code outranks both.
-    let from_file = settled(
-        RuntimeBuilder::default().with_config(&file_ring(&["http://file/v1"], None)),
-        &[("BASIS_GATEWAYS", RING)],
-    )
-    .expect("settles");
-    assert_eq!(
-        ring_members(&from_file),
-        Some(vec!["http://file/v1".to_string()])
-    );
-    let from_code = settled(
-        RuntimeBuilder::default().with_base_url("http://host/v1"),
-        &[("BASIS_GATEWAYS", RING)],
-    )
-    .expect("settles");
-    assert!(ring_members(&from_code).is_none());
-}
-
-#[test]
-fn an_environment_ring_beside_a_base_url_variable_or_a_key_in_code_is_refused() {
-    const RING: &str = r#"[{"base_url": "http://a/v1"}]"#;
-
-    let beside_url = settled(
-        RuntimeBuilder::default(),
-        &[("BASIS_GATEWAYS", RING), ("OPENAI_BASE_URL", "http://b/v1")],
-    );
+fn missing_adapter_fails_before_endpoint_or_credential_lookup() {
+    let error = RuntimeBuilder::default()
+        .with_ephemeral_history()
+        .with_base_url("malformed")
+        .build()
+        .expect_err("a host provider is required");
     assert!(matches!(
-        beside_url,
-        Err(RunError::Provider(
-            provider::ProviderError::GatewaysBesideBaseUrl {
-                var: "OPENAI_BASE_URL"
-            }
-        ))
+        error,
+        RunError::Provider(provider::ProviderError::HttpProvidersDisabled)
     ));
+}
 
-    let beside_key = settled(
-        RuntimeBuilder::default().with_api_key("k"),
-        &[("BASIS_GATEWAYS", RING)],
-    );
+#[cfg(not(feature = "builtin-files"))]
+#[test]
+fn requesting_a_missing_file_profile_fails_at_build() {
     assert!(matches!(
-        beside_key,
-        Err(RunError::Provider(
-            provider::ProviderError::AmbiguousProviderSource {
-                knob: "with_api_key"
-            }
-        ))
-    ));
-
-    let malformed = settled(RuntimeBuilder::default(), &[("BASIS_GATEWAYS", "[")]);
-    assert!(matches!(
-        malformed,
-        Err(RunError::Provider(
-            provider::ProviderError::InvalidGateways { .. }
+        offline().with_file_tools(FileToolProfile::Split).build(),
+        Err(RunError::Runtime(
+            mentra::error::RuntimeError::OperationDenied(_)
         ))
     ));
 }

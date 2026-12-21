@@ -13,7 +13,9 @@ categories = ["development-tools"]
 
 # Each binding controls its discovery, registration and upstream client.
 [features]
-default = ["mcp", "a2a"]
+default = ["http-providers", "builtin-files", "mcp", "a2a"]
+http-providers = ["mentra/http-providers"]
+builtin-files = ["mentra/builtin-files"]
 mcp = ["mentra/mcp-client"]
 code-mode = ["dep:rquickjs"]
 # A2A is the agent-to-agent binding (ADR-0028) and sits beside `mcp` for the
@@ -39,13 +41,13 @@ a2a = ["mentra/a2a", "dep:chrono"]
 # in. Selecting `ResponsesTransport::WebSocket` without it is not a silent
 # fallback to HTTP+SSE: mentra fails the request instead, which is why the
 # builder method says so.
-responses-websocket = ["mentra/responses-websocket"]
+responses-websocket = ["http-providers", "mentra/responses-websocket"]
 # The SDK never requests compressed bodies on its own.
-responses-zstd = ["mentra/responses-zstd"]
+responses-zstd = ["http-providers", "mentra/responses-zstd"]
 
 [dependencies]
 rquickjs = { version = "0.14", features = ["futures"], optional = true }
-mentra = { workspace = true, features = ["http-providers", "builtin-files"] }
+mentra.workspace = true
 # The hops extension's deadline is RFC 3339 on the wire (ADR-0030 §9); chrono
 # is already in the tree through `a2a-lf`'s own types.
 chrono = { workspace = true, optional = true }
@@ -63,3 +65,48 @@ mentra = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true, features = ["time", "test-util"] }
 tokio-tungstenite.workspace = true
 tempfile.workspace = true
+
+
+# These suites run a loopback model server or build configured endpoints.
+
+[[test]]
+name = "budget"
+required-features = ["http-providers"]
+
+[[test]]
+name = "code_mode_compaction"
+required-features = ["http-providers"]
+
+[[test]]
+name = "compact"
+required-features = ["http-providers"]
+
+[[test]]
+name = "config"
+required-features = ["http-providers"]
+
+[[test]]
+name = "gateway_ring"
+required-features = ["http-providers"]
+
+[[test]]
+name = "registered_provider"
+required-features = ["http-providers"]
+
+[[test]]
+name = "runtime"
+required-features = ["http-providers"]
+
+[[test]]
+name = "workspace"
+required-features = ["http-providers"]
+
+# These fixtures assert authorization and rewrites of built-in file operations.
+
+[[test]]
+name = "approval"
+required-features = ["builtin-files"]
+
+[[test]]
+name = "interception"
+required-features = ["builtin-files"]

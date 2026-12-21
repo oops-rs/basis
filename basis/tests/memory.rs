@@ -7,8 +7,7 @@
 //! config's own tests; what belongs here is the discovery a host observes
 //! through `Workspace::memories()`.
 //!
-//! Every workspace is opened against a closed port with an explicit model id,
-//! so nothing is contacted; see `tests/workspace.rs` for why that holds.
+//! A host fixture supplies the model and never contacts an endpoint.
 
 use std::{
     path::{Path, PathBuf},
@@ -22,8 +21,8 @@ use basis::{
 };
 use mentra::ModelSelector;
 
-/// A port nothing listens on; reaching it would be a test failure.
-const CLOSED_PORT: &str = "http://127.0.0.1:1/v1";
+#[path = "support/offline.rs"]
+mod offline_provider;
 
 /// A builder that looks nowhere except where the test put something. Memory
 /// discovery starts disabled; each test states its own roots.
@@ -61,8 +60,7 @@ fn offline(workspace: &Path) -> WorkspaceBuilder {
 
 fn offline_runtime() -> RuntimeBuilder {
     Runtime::builder()
-        .with_base_url(CLOSED_PORT)
-        .with_api_key("test-key")
+        .with_provider_instance(offline_provider::StubProvider)
         .with_ephemeral_history()
 }
 

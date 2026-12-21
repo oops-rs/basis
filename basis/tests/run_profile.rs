@@ -675,7 +675,7 @@ async fn a_resume_restates_the_rosters_its_run_states_and_otherwise_keeps_them()
     };
 
     let mut first = workspace
-        .prepare(RunSpec::new("one").with_profile(stated("read", "build")))
+        .prepare(RunSpec::new("one").with_profile(stated("spawn", "build")))
         .expect("first run mints");
     let agent_id = first.agent_id().to_string();
     first
@@ -684,14 +684,14 @@ async fn a_resume_restates_the_rosters_its_run_states_and_otherwise_keeps_them()
         .expect("first run completes");
     drop(first);
     let (tools, system) = asked(&provider);
-    assert_eq!(tools, ["load_skill", "read"]);
+    assert_eq!(tools, ["load_skill", "spawn"]);
     assert!(system.contains("- build: Runs builds"), "{system}");
     assert!(!system.contains("- ask:"), "{system}");
 
     workspace
         .resume(
             &agent_id,
-            RunSpec::new("two").with_profile(stated("grep", "ask")),
+            RunSpec::new("two").with_profile(stated("compact", "ask")),
         )
         .expect("a resume may state its rosters")
         .execute_with_approver(CollectingSink::default(), AllowAll)
@@ -700,8 +700,8 @@ async fn a_resume_restates_the_rosters_its_run_states_and_otherwise_keeps_them()
     let (tools, system) = asked(&provider);
     assert_eq!(
         tools,
-        ["grep", "load_skill"],
-        "the first run's `read` is gone and this run's `grep` is offered"
+        ["compact", "load_skill"],
+        "the first run's `spawn` is gone and this run's `compact` is offered"
     );
     assert!(system.contains("- ask: Answers questions"), "{system}");
     assert!(!system.contains("- build:"), "{system}");
@@ -715,7 +715,7 @@ async fn a_resume_restates_the_rosters_its_run_states_and_otherwise_keeps_them()
     let (tools, system) = asked(&provider);
     assert_eq!(
         tools,
-        ["grep", "load_skill"],
+        ["compact", "load_skill"],
         "a run that states no roster keeps the conversation's own"
     );
     assert!(system.contains("- ask: Answers questions"), "{system}");

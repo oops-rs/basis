@@ -50,11 +50,11 @@ fn hide_extends_the_default_set_rather_than_replacing_it() {
 /// `FileToolProfile::None` exists, is that a *runtime* built with it never
 /// carries the file tools at all — that half is pinned here too, the one new
 /// thing this test asserts.
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn only_hides_the_file_tools_but_cannot_reach_the_runtimes_profile() {
     let split_runtime = crate::runtime::Runtime::builder()
-        .with_base_url("http://127.0.0.1:1/v1")
-        .with_api_key("test-key")
+        .with_provider_instance(crate::offline::StubProvider)
         .with_ephemeral_history()
         .build()
         .expect("builds offline");
@@ -82,8 +82,7 @@ async fn only_hides_the_file_tools_but_cannot_reach_the_runtimes_profile() {
     );
 
     let none_runtime = crate::runtime::Runtime::builder()
-        .with_base_url("http://127.0.0.1:1/v1")
-        .with_api_key("test-key")
+        .with_provider_instance(crate::offline::StubProvider)
         .with_ephemeral_history()
         .with_file_tools(mentra::FileToolProfile::None)
         .build()

@@ -52,6 +52,7 @@
 pub(crate) mod agents;
 pub(crate) mod builder;
 mod claims;
+#[cfg(feature = "http-providers")]
 mod credential;
 mod executor;
 mod interception;

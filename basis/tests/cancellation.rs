@@ -33,7 +33,8 @@ use mentra::{
     },
     runtime::VolatileRuntimeStore,
 };
-use serde_json::json;
+#[path = "support/write_note.rs"]
+mod write_note;
 
 /// A cancelled turn must end promptly. Exceeding this means the token was never
 /// noticed and the turn ran to completion instead.
@@ -85,20 +86,13 @@ fn scripted_write(workspace: &Path) -> (Runtime, ModelInfo) {
     let provider = ScriptedProvider {
         model: model.clone(),
         turns: Mutex::new(VecDeque::from(vec![
-            vec![ContentBlock::ToolUse {
-                id: "call-0".to_string(),
-                name: "files".to_string(),
-                input: json!({
-                    "operations": [
-                        { "op": "create", "path": "made.txt", "content": "hi" }
-                    ]
-                }),
-            }],
+            vec![write_note::call()],
             vec![ContentBlock::text("all done")],
         ])),
     };
 
     let runtime = Runtime::builder()
+        .with_tool(write_note::tool())
         .with_provider_instance(provider)
         // A cancelled turn is not read back from anywhere, so the history has
         // nowhere to be: mentra's in-memory store keeps this suite off the

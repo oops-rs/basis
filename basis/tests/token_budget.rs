@@ -35,7 +35,8 @@ use mentra::{
     },
     runtime::VolatileRuntimeStore,
 };
-use serde_json::json;
+#[path = "support/write_note.rs"]
+mod write_note;
 
 /// A bounded turn must end at its boundary. Exceeding this means the budget was
 /// never consulted and the script ran to its end instead.
@@ -104,20 +105,13 @@ fn scripted_write(workspace: &Path) -> (Runtime, ModelInfo, Arc<Mutex<usize>>) {
         model: model.clone(),
         rounds: Arc::clone(&rounds),
         turns: Mutex::new(VecDeque::from(vec![
-            vec![ContentBlock::ToolUse {
-                id: "call-0".to_string(),
-                name: "files".to_string(),
-                input: json!({
-                    "operations": [
-                        { "op": "create", "path": "made.txt", "content": "hi" }
-                    ]
-                }),
-            }],
+            vec![write_note::call()],
             vec![ContentBlock::text("all done")],
         ])),
     };
 
     let runtime = Runtime::builder()
+        .with_tool(write_note::tool())
         .with_provider_instance(provider)
         // Nothing here is read back after the run, so the history has nowhere
         // to be: mentra's in-memory store keeps this file off the disk apart

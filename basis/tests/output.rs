@@ -17,6 +17,9 @@
 //! the terminal tool by the description the *caller* wrote, which basis owns and
 //! mentra passes through untouched.
 
+#[path = "support/lookup.rs"]
+mod lookup;
+
 use std::{
     collections::VecDeque,
     path::Path,
@@ -256,8 +259,8 @@ impl Provider for ScriptedModel {
         let content = match say {
             Say::Read => vec![ContentBlock::ToolUse {
                 id: format!("read-{round}"),
-                name: "files".to_string(),
-                input: json!({ "operations": [{ "op": "read", "path": WORKSPACE_FILE }] }),
+                name: "lookup".to_string(),
+                input: json!({"path":WORKSPACE_FILE}),
             }],
             Say::Answer(payload) => vec![ContentBlock::ToolUse {
                 id: format!("answer-{round}"),
@@ -327,6 +330,7 @@ fn prepared_with<P: Provider + 'static>(
     model: ModelInfo,
 ) -> (Runtime, basis::PreparedRun) {
     let runtime = Runtime::builder()
+        .with_tool(lookup::tool())
         .with_provider_instance(provider)
         // Nothing here reads a conversation back, so the history has nowhere
         // to be: mentra's in-memory store keeps this suite off the disk
@@ -843,8 +847,8 @@ async fn usage_is_summed_across_every_round_of_a_turn() {
                     role: Role::Assistant,
                     content: vec![ContentBlock::ToolUse {
                         id: "call-0".to_string(),
-                        name: "files".to_string(),
-                        input: json!({ "operations": [{ "op": "list", "path": "." }] }),
+                        name: "lookup".to_string(),
+                        input: json!({"path":WORKSPACE_FILE}),
                     }],
                     stop_reason: Some("tool_use".to_string()),
                     usage: self.inner.usage.clone(),
@@ -859,6 +863,7 @@ async fn usage_is_summed_across_every_round_of_a_turn() {
         .reporting_usage(120, 34);
     let model = inner.model.clone();
     let runtime = Runtime::builder()
+        .with_tool(lookup::tool())
         .with_provider_instance(TwoRounds {
             inner,
             rounds: Arc::clone(&calls),
@@ -972,7 +977,7 @@ async fn a_working_typed_turn_reads_a_file_and_answers_in_the_same_call() {
             offer.tools
         );
         assert!(
-            offer.ordinary().iter().any(|name| *name == "files"),
+            offer.ordinary().iter().any(|name| *name == "lookup"),
             "round {round} keeps the ordinary toolset: {:?}",
             offer.tools
         );
@@ -990,7 +995,7 @@ async fn a_working_typed_turn_reads_a_file_and_answers_in_the_same_call() {
     assert!(
         events.iter().any(|event| matches!(
             event,
-            Event::ToolCompleted { tool_name, is_error: false, .. } if tool_name == "files"
+            Event::ToolCompleted { tool_name, is_error: false, .. } if tool_name == "lookup"
         )),
         "the file was read on the turn that answered: {events:#?}"
     );
@@ -1073,7 +1078,7 @@ async fn a_working_turn_that_settles_for_prose_produces_no_value() {
     assert!(
         offers
             .iter()
-            .all(|offer| offer.ordinary().iter().any(|name| *name == "files")),
+            .all(|offer| offer.ordinary().iter().any(|name| *name == "lookup")),
         "a working turn ran: {offers:?}"
     );
 }
@@ -1227,7 +1232,7 @@ async fn a_working_turn_out_of_budget_hands_back_the_bound_it_stopped_on() {
         "the budget ended the turn before the answering round"
     );
     assert!(
-        offers[0].ordinary().iter().any(|name| *name == "files"),
+        offers[0].ordinary().iter().any(|name| *name == "lookup"),
         "and it was a working turn that got cut off: {offers:?}"
     );
 

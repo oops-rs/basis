@@ -66,6 +66,10 @@
 #[cfg(feature = "a2a")]
 pub mod a2a;
 pub mod agents;
+#[cfg(test)]
+#[path = "../tests/support/offline.rs"]
+mod offline;
+
 pub mod approval;
 pub mod budget;
 pub mod compaction;

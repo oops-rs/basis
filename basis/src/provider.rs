@@ -102,6 +102,10 @@ impl ProviderChoice {
 
 #[derive(Debug, Error)]
 pub enum ProviderError {
+    /// The host supplied no provider and the SDK has no built-in adapters.
+    #[error("supply a provider with with_provider_instance or enable the http-providers feature")]
+    HttpProvidersDisabled,
+
     #[error(
         "no provider credential found; set one of: {}",
         CANDIDATES.iter().map(|(_, var)| *var).collect::<Vec<_>>().join(", ")
@@ -200,6 +204,7 @@ pub enum ProviderError {
 /// `BASIS_BASE_URL` or `OPENAI_BASE_URL` it is refused rather than ranked: two
 /// variables in one environment each naming the endpoint is a shell that has
 /// not decided, and a silent winner would be a gateway nobody chose.
+#[cfg(feature = "http-providers")]
 pub(crate) fn env_gateway_ring(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<crate::GatewayRingConfig>, ProviderError> {

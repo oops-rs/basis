@@ -21,6 +21,7 @@
 //! their own copy of the workspace-with-scripts harness below.
 
 mod guarded;
+#[cfg(feature = "builtin-files")]
 mod results;
 
 use std::{
@@ -29,11 +30,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(feature = "builtin-files")]
 use mentra::{
     ContentBlock, RuntimePolicy, Session,
     agent::{AgentConfig, WorkspaceConfig},
     test::{MockRuntime, MockToolCall},
 };
+#[cfg(feature = "builtin-files")]
 use serde_json::json;
 
 use basis::hooks::{
@@ -531,6 +534,7 @@ async fn a_rewrite_lan_cannot_use_blocks_the_call() {
 // ---------------------------------------------------------------------------
 
 /// A runtime whose one scripted turn calls `files` to create `path`.
+#[cfg(feature = "builtin-files")]
 fn runtime_creating(workspace: &Workspace, path: &str) -> MockRuntime {
     let hooks = hooks::load(workspace.path(), &workspace.config()).expect("the hooks file parses");
 
@@ -546,6 +550,7 @@ fn runtime_creating(workspace: &Workspace, path: &str) -> MockRuntime {
         .expect("the mock runtime builds")
 }
 
+#[cfg(feature = "builtin-files")]
 fn session_in(mock: &MockRuntime, workspace: &Workspace) -> Session {
     mock.runtime()
         .create_session_with_config(
@@ -563,6 +568,7 @@ fn session_in(mock: &MockRuntime, workspace: &Workspace) -> Session {
 }
 
 /// Every tool result the turn produced, as text.
+#[cfg(feature = "builtin-files")]
 fn tool_results(session: &Session) -> String {
     session
         .replay()
@@ -578,6 +584,7 @@ fn tool_results(session: &Session) -> String {
         .join("\n")
 }
 
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn the_runtime_consults_a_hook_and_a_denial_reaches_the_model() {
     let workspace = Workspace::new();
@@ -609,6 +616,7 @@ async fn the_runtime_consults_a_hook_and_a_denial_reaches_the_model() {
     );
 }
 
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn a_rewritten_input_is_what_the_tool_runs_on() {
     let workspace = Workspace::new();

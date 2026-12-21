@@ -796,8 +796,7 @@ mod tests {
         use std::path::Path;
 
         let runtime = Runtime::builder()
-            .with_base_url("http://127.0.0.1:1/v1")
-            .with_api_key("test-key")
+            .with_provider_instance(crate::offline::StubProvider)
             .with_ephemeral_history()
             .build()
             .expect("builds");
@@ -837,8 +836,7 @@ mod tests {
         use std::path::Path;
 
         let runtime = Runtime::builder()
-            .with_base_url("http://127.0.0.1:1/v1")
-            .with_api_key("test-key")
+            .with_provider_instance(crate::offline::StubProvider)
             .with_ephemeral_history()
             .build()
             .expect("builds");
@@ -900,8 +898,7 @@ mod tests {
         }
 
         let runtime = Runtime::builder()
-            .with_base_url("http://127.0.0.1:1/v1")
-            .with_api_key("test-key")
+            .with_provider_instance(crate::offline::StubProvider)
             .with_ephemeral_history()
             .with_tool(HostAdmin)
             .build()

@@ -17,6 +17,9 @@
 //!
 //! Nothing here reaches a network or a model.
 
+#[path = "support/lookup.rs"]
+mod lookup;
+
 use std::{
     collections::VecDeque,
     path::Path,
@@ -217,7 +220,7 @@ fn cheap_model() -> ModelInfo {
 fn triage_policy(child: &ChildContext<'_>) -> ChildSpec {
     if child.prompt().starts_with("triage:") {
         ChildSpec::inherit()
-            .with_roster(ToolRoster::only(["read", SPAWN]))
+            .with_roster(ToolRoster::only(["lookup", SPAWN]))
             .with_model(cheap_model())
             .with_system("You are a triage gate. Answer yes or no.")
     } else {
@@ -245,10 +248,7 @@ fn runtime(
         .with_provider_instance(cheap)
         .with_store(VolatileRuntimeStore::new())
         .with_policy(RuntimePolicy::workspace_bounded(workspace))
-        // The file-tool roster basis's own builder states (`Split` — the six
-        // names models are trained on), so `read` is a registered name the
-        // triage roster can genuinely offer.
-        .with_file_tools(mentra::FileToolProfile::Split)
+        .with_tool(lookup::tool())
         .with_tool_authorizer(ApprovalGate::new())
         .with_tool(SpawnTool::new().with_child_policy(policy))
         .build()
@@ -353,7 +353,7 @@ async fn a_triage_child_runs_on_the_cheap_provider_with_the_narrow_roster() {
     // and the door stays a door because the policy named it.
     let mut tools = child.tools.clone();
     tools.sort();
-    assert_eq!(tools, vec!["read".to_string(), SPAWN.to_string()]);
+    assert_eq!(tools, vec!["lookup".to_string(), SPAWN.to_string()]);
 
     // The replaced system prompt is the child's whole voice: the host's text,
     // mentra's standard subagent instructions after it — and none of the
@@ -402,7 +402,7 @@ async fn the_approver_reads_what_the_child_will_be() {
             // reported, and that is exactly the fact an operator would refuse
             // on — so the preview names the provider, not just the id.
             "model": { "id": "cheap-model", "provider": "anthropic" },
-            "roster": { "offered": ["read", SPAWN] },
+            "roster": { "offered": ["lookup", SPAWN] },
             "system": "replaced",
         }),
         "a remembered rule can match on what the child will be"
@@ -1054,12 +1054,13 @@ async fn a_child_of_an_allow_listed_parent_stays_inside_the_list() {
     let shared = Arc::new(
         basis::Runtime::builder()
             .with_provider_instance(provider)
+            .with_tool(lookup::tool())
             .with_ephemeral_history()
             .with_child_policy(|child: &ChildContext<'_>| {
                 if child.prompt().starts_with("wider:") {
-                    ChildSpec::inherit().with_roster(ToolRoster::only(["read", "write"]))
+                    ChildSpec::inherit().with_roster(ToolRoster::only(["lookup", "write"]))
                 } else {
-                    ChildSpec::inherit().with_roster(ToolRoster::hide(["read"]))
+                    ChildSpec::inherit().with_roster(ToolRoster::hide(["lookup"]))
                 }
             })
             .build()
@@ -1072,7 +1073,7 @@ async fn a_child_of_an_allow_listed_parent_stays_inside_the_list() {
 
     workspace
         .prepare(basis::RunSpec::new("do the thing").with_profile(
-            basis::RunProfile::new().with_tool_roster(ToolRoster::only([SPAWN, "read"])),
+            basis::RunProfile::new().with_tool_roster(ToolRoster::only([SPAWN, "lookup"])),
         ))
         .expect("mints")
         .execute_with_approver(CollectingSink::new(), AllowAll)
@@ -1090,10 +1091,10 @@ async fn a_child_of_an_allow_listed_parent_stays_inside_the_list() {
         })
         .collect();
     assert_eq!(rosters.len(), 5, "parent, child, parent, child, parent");
-    assert_eq!(rosters[0], ["read", SPAWN], "the parent's own allow-list");
+    assert_eq!(rosters[0], ["lookup", SPAWN], "the parent's own allow-list");
     assert_eq!(
         rosters[1],
-        ["read"],
+        ["lookup"],
         "`write` is outside the parent's list, so naming it gives the child nothing"
     );
     assert_eq!(
@@ -1187,7 +1188,7 @@ async fn a_child_of_a_child_still_sees_one_door() {
 #[tokio::test]
 async fn a_childs_rounds_are_what_the_policy_said() {
     fn reading_child() -> Vec<Turn> {
-        let read = |id: &str| Turn::calling_tool(id, "read", json!({ "path": "missing.txt" }));
+        let read = |id: &str| Turn::calling_tool(id, "lookup", json!({ "path": "missing.txt" }));
         vec![
             read("r-0"),
             read("r-1"),
@@ -1373,7 +1374,7 @@ async fn a_childs_reasoning_follows_the_policy_without_moving_the_parent() {
 
 /// The policy the code-mode tests share: each prompt prefix names one roster
 /// shape a host might give a child.
-#[cfg(feature = "code-mode")]
+#[cfg(all(feature = "code-mode", feature = "builtin-files"))]
 fn roster_by_prefix(child: &ChildContext<'_>) -> ChildSpec {
     let prompt = child.prompt();
     if prompt.starts_with("reviewer:") {
@@ -1390,7 +1391,7 @@ fn roster_by_prefix(child: &ChildContext<'_>) -> ChildSpec {
 /// Runs `turns` on one workspace whose runtime carries [`roster_by_prefix`],
 /// and returns every roster the provider was offered, sorted, in order, with
 /// what the approver was asked.
-#[cfg(feature = "code-mode")]
+#[cfg(all(feature = "code-mode", feature = "builtin-files"))]
 async fn rosters_offered(
     root: &Path,
     turns: Vec<Turn>,
@@ -1438,7 +1439,7 @@ async fn rosters_offered(
     (rosters, seen)
 }
 
-#[cfg(feature = "code-mode")]
+#[cfg(all(feature = "code-mode", feature = "builtin-files"))]
 #[tokio::test]
 async fn a_child_of_a_code_mode_run_gets_code_as_its_roster_allows() {
     let root = tempfile::tempdir().expect("tempdir");
@@ -1488,7 +1489,7 @@ async fn a_child_of_a_code_mode_run_gets_code_as_its_roster_allows() {
     );
 }
 
-#[cfg(feature = "code-mode")]
+#[cfg(all(feature = "code-mode", feature = "builtin-files"))]
 #[tokio::test]
 async fn a_child_of_a_run_without_code_mode_gets_no_code() {
     let root = tempfile::tempdir().expect("tempdir");

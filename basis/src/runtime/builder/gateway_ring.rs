@@ -4,7 +4,7 @@
 //! once, in preference order: every member is built exactly the way a lone
 //! base URL would be — the same URL normalization, the same wire, the same
 //! provider id — and the finished members are handed to mentra's
-//! [`GatewayRing`], which basis then registers through its own
+//! [`mentra::provider_core::GatewayRing`], which basis then registers through its own
 //! [`with_provider_instance`] seam. The rotation itself lives in mentra
 //! (ADR-0027): basis states which gateways exist and how patient to be, and
 //! never touches the provider after `build`.
@@ -17,17 +17,19 @@ mod tests;
 
 use std::{path::PathBuf, sync::Arc};
 
-use mentra::{
-    BuiltinProvider,
-    provider_core::{
-        Provider, StripModelPrefix,
-        gateway_ring::{GatewayRing, GatewayRingEvent, GatewayRingPolicy},
+use super::RuntimeBuilder;
+#[cfg(any(test, feature = "http-providers"))]
+use crate::provider;
+use mentra::provider_core::gateway_ring::{GatewayRingEvent, GatewayRingPolicy};
+#[cfg(feature = "http-providers")]
+use {
+    super::{Wire, provider_settlement::endpoint},
+    crate::{error::RunError, runtime::credential::Credential},
+    mentra::{
+        BuiltinProvider, Provider,
+        provider_core::{GatewayRing, StripModelPrefix},
     },
 };
-
-use crate::{error::RunError, provider, runtime::credential::Credential};
-
-use super::{RuntimeBuilder, Wire, provider_settlement::endpoint};
 
 /// One gateway in a ring: where it is, and the key it takes.
 ///
@@ -145,6 +147,7 @@ impl GatewayMember {
     }
 
     /// Reads the key from wherever this member said it lives.
+    #[cfg(any(test, feature = "http-providers"))]
     fn resolve_key(
         &self,
         index: usize,
@@ -230,6 +233,7 @@ impl GatewayRingSpec {
     /// This spec with `ring`'s members, and its policy where this one had
     /// none — how a ring from a config file or the environment joins the
     /// policy and observer a host stated in code.
+    #[cfg(feature = "http-providers")]
     pub(in crate::runtime) fn filled_from(self, ring: &crate::GatewayRingConfig) -> Self {
         Self {
             members: Some(ring.members.clone()),
@@ -337,6 +341,7 @@ impl RuntimeBuilder {
 /// Builds the ring the way [`assemble`](super::provider_settlement::assemble)
 /// builds a lone base URL: one member per gateway in the wire named, filed
 /// under `provider`'s id.
+#[cfg(feature = "http-providers")]
 pub(super) fn assemble(
     spec: GatewayRingSpec,
     provider: BuiltinProvider,
@@ -359,6 +364,7 @@ pub(super) fn assemble(
     })
 }
 
+#[cfg(feature = "http-providers")]
 fn build_member(
     index: usize,
     member: &GatewayMember,

@@ -192,6 +192,7 @@ fn member(
 /// A malformed value is described by category and position, as a malformed
 /// file is, rather than by serde's own message, which quotes what it choked
 /// on.
+#[cfg(any(test, feature = "http-providers"))]
 pub(crate) fn parse_var(raw: &str) -> Result<GatewayRingConfig, String> {
     let value: GatewaysValue = serde_json::from_str(raw).map_err(|error| {
         let problem = match error.classify() {

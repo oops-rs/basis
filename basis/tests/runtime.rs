@@ -1477,6 +1477,7 @@ mod host_roster {
 /// the registration is a live, audience-scoped one now, the effect is unchanged
 /// — and a sibling workspace without hooks is untouched by them.
 #[cfg(unix)]
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn a_workspaces_hooks_guard_its_runs_on_a_shared_runtime() {
     use std::os::unix::fs::PermissionsExt;
@@ -1548,6 +1549,7 @@ async fn a_workspaces_hooks_guard_its_runs_on_a_shared_runtime() {
 /// *once*, which is what keeps a rewrite that is not idempotent from being fed
 /// its own output.
 #[cfg(unix)]
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn a_second_open_of_one_root_joins_the_first_ones_chain_rather_than_doubling_it() {
     use std::os::unix::fs::PermissionsExt;
@@ -1691,6 +1693,7 @@ async fn a_second_open_of_one_root_with_a_different_chain_is_refused() {
 /// every audience-scoped registration skips it. Only a global one reaches it,
 /// which is where the interceptors are.
 #[cfg(unix)]
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn a_host_interceptor_judges_a_session_no_workspace_minted() {
     use basis::{HookOutcome, HookRequest, Interceptor, InterceptorError};

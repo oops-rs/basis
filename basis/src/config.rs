@@ -75,6 +75,7 @@ mod gateways;
 mod tests;
 
 pub use gateways::GatewayRingConfig;
+#[cfg(any(test, feature = "http-providers"))]
 pub(crate) use gateways::parse_var as parse_gateways_var;
 
 use std::path::{Path, PathBuf};

@@ -41,8 +41,8 @@ use mentra::{
 };
 use serde_json::{Value, json};
 
-/// A port nothing listens on. Opening a workspace should never reach it.
-const CLOSED_PORT: &str = "http://127.0.0.1:1/v1";
+#[path = "support/offline.rs"]
+mod offline_provider;
 
 /// A workspace with a manifest and somewhere to put programs.
 struct Fixture {
@@ -122,8 +122,7 @@ fn offline(workspace: &Path) -> basis::WorkspaceBuilder {
     Workspace::builder(workspace)
         .with_runtime_builder(
             Runtime::builder()
-                .with_base_url(CLOSED_PORT)
-                .with_api_key("test-key")
+                .with_provider_instance(offline_provider::StubProvider)
                 .with_ephemeral_history(),
         )
         .with_model(ModelSelector::Id("test-model".to_string()))
@@ -461,8 +460,7 @@ async fn one_repositorys_tool_is_not_offered_to_another_on_a_shared_runtime() {
 
     let runtime = Arc::new(
         RuntimeBuilder::default()
-            .with_base_url(CLOSED_PORT)
-            .with_api_key("test-key")
+            .with_provider_instance(offline_provider::StubProvider)
             .with_ephemeral_history()
             .build()
             .expect("builds"),
