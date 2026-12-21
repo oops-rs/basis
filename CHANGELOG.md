@@ -5,6 +5,42 @@ All six crates — `basis`, `basis-host`, `basis-tasks`, `basis-acp`,
 live in `docs/adr/`; this file says what changed for someone upgrading.
 Releases before 0.15.0 are described by their tags and ADRs only.
 
+## 0.29.0 — 2026-12-21
+
+All six packages now use Mentra 0.40.0 and mentra-provider 0.12.0.
+The minimum Rust version remains 1.95. The event format stays at schema 4.
+
+### Host migration
+
+- Call `RuntimeBuilder::with_provider_instance` for a host provider, a
+  customized adapter or a provider session scope. It replaces
+  `with_registered_provider`. Each runtime registers one model source.
+  Single endpoints and gateway members use the same adapter setup.
+- The default SDK includes `http-providers`, `builtin-files`, `mcp` and
+  `a2a`. Disabling defaults now supports a host-supplied model and tools
+  without an HTTP client or bundled editors. For the previous SDK
+  configuration without MCP or A2A, enable `http-providers,builtin-files`.
+  Enable `responses-zstd` if you select compressed request bodies.
+  `responses-websocket` and `code-mode` remain opt-in.
+- A model budget includes retry attempts, summary passes and post-compaction
+  requests. A failed turn with non-replayable effects keeps the committed
+  history. Reconcile unknown effects before continuing interrupted work.
+
+### History and accounting
+
+Listing conversations and reading cumulative turn checkpoints no longer
+construct a runtime or create a missing directory. Basis explicitly selects
+file storage even if another dependency enables Mentra's SQLite backend.
+The legacy database guard remains in effect. Stop older writers and back
+up stores before upgrading.
+
+Forgetting a live conversation returns a lease error. Release the writer and
+its background work before retrying. The ordinary cleanup still removes
+rules and remote conversation records authored by that session.
+
+See [ADR 0058](https://github.com/oops-rs/basis/blob/v0.29.0/docs/adr/0058-provider-and-store-boundaries.md)
+and the [embedding guide](https://github.com/oops-rs/basis/blob/v0.29.0/docs/embedding.md).
+
 ## 0.28.0 — 2026-12-21
 
 Requires Mentra 0.39.0. The lockfile keeps mentra-provider 0.11.1.
