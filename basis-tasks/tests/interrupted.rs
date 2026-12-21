@@ -7,12 +7,19 @@
 //! endpoint until the kill, exactly where a process dying mid-turn leaves it.
 
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{Read, Write},
     net::{TcpListener, TcpStream},
-    process::{Command, Stdio},
+    process::Command,
     sync::{Arc, Mutex, OnceLock},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
+};
+
+#[cfg(feature = "builtin-files")]
+use std::{
+    io::{BufRead, BufReader},
+    process::Stdio,
+    time::Instant,
 };
 
 use basis_tasks::{Approve, RunSpec, TaskHandle, Tasks, Terminal, WaitOutcome};
@@ -25,6 +32,7 @@ const FIRST_LIFE: &str = "BASIS_TASKS_TEST_FIRST_LIFE";
 #[derive(Clone)]
 enum Reply {
     Text(&'static str),
+    #[cfg(feature = "builtin-files")]
     Write {
         path: &'static str,
         content: &'static str,
@@ -63,6 +71,7 @@ impl ScriptedEndpoint {
         self.requests.lock().unwrap().clone()
     }
 
+    #[cfg(feature = "builtin-files")]
     fn wait_for_requests(&self, count: usize) {
         let deadline = Instant::now() + Duration::from_secs(30);
         while self.requests().len() < count {
@@ -94,6 +103,7 @@ fn answer(mut stream: TcpStream, requests: &Mutex<Vec<String>>, script: &[Reply]
             thread::sleep(Duration::from_secs(60));
         },
         Reply::Text(text) => (json!({"role": "assistant", "content": text}), "stop"),
+        #[cfg(feature = "builtin-files")]
         Reply::Write { path, content } => (
             json!({"role": "assistant", "tool_calls": [{
                 "index": 0, "id": format!("call_{index}"), "type": "function",
@@ -241,6 +251,7 @@ fn first_life_that_dies_mid_tool_round() {
     });
 }
 
+#[cfg(feature = "builtin-files")]
 struct Crashed {
     handle: TaskHandle,
     message: Option<String>,
@@ -251,10 +262,12 @@ struct Crashed {
 
 /// Runs the first life against `model` until the endpoint has seen
 /// `requests` turn requests, the last of them held, then kills it.
+#[cfg(feature = "builtin-files")]
 fn crash_after(model: &ScriptedEndpoint, message: Option<&str>, requests: usize) -> Crashed {
     crash_with_limit(model, message, requests, None)
 }
 
+#[cfg(feature = "builtin-files")]
 fn crash_with_limit(
     model: &ScriptedEndpoint,
     message: Option<&str>,
@@ -304,6 +317,7 @@ fn crash_with_limit(
     }
 }
 
+#[cfg(feature = "builtin-files")]
 async fn settle(crashed: &Crashed) -> Terminal {
     let outcome = crashed
         .tasks
@@ -321,6 +335,7 @@ fn occurrences(request: &str, text: &str) -> usize {
     request.matches(text).count()
 }
 
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn a_prompt_cut_off_after_its_tool_ran_is_continued_not_settled() {
     let model = ScriptedEndpoint::start(vec![
@@ -369,6 +384,7 @@ async fn a_prompt_cut_off_after_its_tool_ran_is_continued_not_settled() {
     );
 }
 
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn a_message_cut_off_mid_tool_round_gets_its_reply_from_the_continued_turn() {
     let model = ScriptedEndpoint::start(vec![
@@ -472,6 +488,7 @@ async fn committed_inputs_are_repaired_once_even_when_their_text_is_identical() 
     }
 }
 
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn reattachment_cannot_replenish_spent_tool_calls() {
     let model = ScriptedEndpoint::start(vec![

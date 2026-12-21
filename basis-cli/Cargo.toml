@@ -12,7 +12,8 @@ keywords = ["agent", "llm", "acp", "harness", "mentra"]
 categories = ["development-tools", "command-line-utilities"]
 
 [dependencies]
-basis.workspace = true
+# The binary deliberately composes the full default SDK.
+basis = { workspace = true, default-features = true }
 basis-acp.workspace = true
 basis-a2a.workspace = true
 basis-host.workspace = true

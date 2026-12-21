@@ -11,13 +11,16 @@ homepage.workspace = true
 keywords = ["agent", "llm", "harness", "mentra", "durable"]
 categories = ["development-tools"]
 
+[features]
+default = ["builtin-files", "mcp", "a2a-client"]
+builtin-files = ["basis/builtin-files"]
+mcp = ["basis/mcp"]
+a2a-client = ["basis/a2a"]
+
 [dependencies]
-# basis alone (ADR-0022 decision 4). Resume recovery reads a resumed session's
-# own committed messages — the last assistant text, for the crashed process's
-# unrecorded result — through `PreparedRun::last_assistant_text`, the fact
-# basis exposes beside `answered_turns` so this crate never has to match on
-# `mentra::Role`, and so never has to name mentra to do it.
-basis.workspace = true
+# Durable tasks construct a model from recorded endpoint settings. The
+# host kit supplies only the shared approval policy.
+basis = { workspace = true, features = ["http-providers"] }
 basis-host.workspace = true
 
 # The attach lock: one writer, ever, per task (ADR-0019). Already in the tree

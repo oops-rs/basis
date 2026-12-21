@@ -564,11 +564,12 @@ async fn run_model(
     // so an agent the operator adds, moves or re-credentials meanwhile should
     // be heard without a restart (ADR-0031 §4). Held to the end of this
     // attach; dropping it stops the poll.
+    #[cfg(feature = "a2a-client")]
     let _a2a_watch = workspace
         .watch_a2a(basis::DEFAULT_A2A_WATCH_INTERVAL)
         .inspect_err(|error| eprintln!("Warning: {error}; A2A files will not be watched"))
         .ok();
-    // The run owns its scope. This open also keeps the A2A watch live.
+    // The run owns its scope. Keep the optional watch live through this attach.
     // Three ways to open the conversation, and only the first is a *re*-open:
     // a task that has attached before picks its own agent back up, a task
     // minted with `--continue`/`--session` picks up the one it was told to

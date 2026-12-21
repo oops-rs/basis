@@ -16,6 +16,10 @@
 //! `basis wait`-shaped call from ever cycling (a descendant or an independent
 //! root is a safe edge; an ancestor or a peer is not).
 //!
+//! The default build includes `builtin-files`, `mcp` and `a2a-client`.
+//! Disable defaults to use the task lifecycle with model HTTP endpoints
+//! and enable just the optional workspace bindings you need.
+//!
 //! # The environment protocol
 //!
 //! A task's runtime sets up to four environment variables for every command

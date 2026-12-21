@@ -205,12 +205,12 @@ async fn a_task_is_offered_its_own_rosters_and_a_continued_conversation_takes_th
     let first = settle(
         &tasks,
         spec("one", &endpoint)
-            .with_tool_roster(ToolRoster::only(["read", "load_skill"]))
+            .with_tool_roster(ToolRoster::only(["spawn", "load_skill"]))
             .with_skill_roster(SkillRoster::only(["build"])),
     )
     .await;
     let offered = endpoint.last();
-    assert_eq!(offered.tools, ["load_skill", "read"]);
+    assert_eq!(offered.tools, ["load_skill", "spawn"]);
     assert!(
         offered.system.contains("- build: Runs builds"),
         "{}",
@@ -224,12 +224,12 @@ async fn a_task_is_offered_its_own_rosters_and_a_continued_conversation_takes_th
         &tasks,
         spec("two", &endpoint)
             .continuing(Continuation::Named(first))
-            .with_tool_roster(ToolRoster::only(["grep", "load_skill"]))
+            .with_tool_roster(ToolRoster::only(["compact", "load_skill"]))
             .with_skill_roster(SkillRoster::only(["ask"])),
     )
     .await;
     let offered = endpoint.last();
-    assert_eq!(offered.tools, ["grep", "load_skill"]);
+    assert_eq!(offered.tools, ["compact", "load_skill"]);
     assert!(
         offered.system.contains("- ask: Answers questions"),
         "{}",
@@ -243,7 +243,7 @@ async fn a_task_is_offered_its_own_rosters_and_a_continued_conversation_takes_th
         spec("three", &endpoint).continuing(Continuation::Named(second)),
     )
     .await;
-    assert_eq!(endpoint.last().tools, ["grep", "load_skill"]);
+    assert_eq!(endpoint.last().tools, ["compact", "load_skill"]);
 }
 
 #[tokio::test]
@@ -257,7 +257,9 @@ async fn a_task_that_states_no_roster_gets_the_workspaces() {
     settle(&tasks, spec("one", &endpoint)).await;
 
     let tools = endpoint.last().tools;
+    assert!(tools.iter().any(|name| name == "spawn"), "{tools:?}");
+    #[cfg(feature = "builtin-files")]
     for name in ["read", "grep", "write"] {
-        assert!(tools.contains(&name.to_string()), "{tools:?}");
+        assert!(tools.iter().any(|tool| tool == name), "{tools:?}");
     }
 }

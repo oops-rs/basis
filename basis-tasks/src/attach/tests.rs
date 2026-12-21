@@ -538,6 +538,7 @@ fn an_unknown_provider_fails_the_task_rather_than_going_unread() {
 
 /// A scripted turn that writes a file: one consequential call, which is all
 /// [`gated`] has anything to say about.
+#[cfg(feature = "builtin-files")]
 fn writing_mock(workspace: &std::path::Path) -> mentra::test::MockRuntime {
     mentra::test::MockRuntime::builder()
         .model("mock-model", "openai")
@@ -568,6 +569,7 @@ fn writing_mock(workspace: &std::path::Path) -> mentra::test::MockRuntime {
 /// standing override a recorded mode has to survive: basis clears session scope
 /// at resume and nothing clears this, and it resolves the runtime gate's
 /// `Prompt` with no permission request ever raised.
+#[cfg(feature = "builtin-files")]
 async fn wrote_a_file_under(mode: Approve, workspace: &std::path::Path) -> (bool, usize) {
     let mock = writing_mock(workspace);
     let session = mock
@@ -634,6 +636,7 @@ async fn wrote_a_file_under(mode: Approve, workspace: &std::path::Path) -> (bool
     (workspace.join("made.txt").exists(), asked)
 }
 
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn a_durable_rule_cannot_allow_what_never_refuses() {
     // The bypass this pairing exists to close. A Global-scope allow seeded
@@ -655,6 +658,7 @@ async fn a_durable_rule_cannot_allow_what_never_refuses() {
     );
 }
 
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn a_durable_rule_still_answers_where_the_task_would_have_allowed() {
     // The other half, and the one that actually discriminates the pair:

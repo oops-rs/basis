@@ -12,10 +12,9 @@ keywords = ["agent", "acp", "llm", "harness", "mentra"]
 categories = ["development-tools"]
 
 [dependencies]
-# `mcp` explicitly rather than by default: ACP carries `mcpServers` on
-# `session/new`, so `from_acp` has nothing to convert into without it.
-basis = { workspace = true, features = ["mcp"] }
-basis-host.workspace = true
+# Editor sessions use the complete SDK, including client-supplied MCP servers.
+basis = { workspace = true, default-features = true }
+basis-host = { workspace = true, features = ["configured-source"] }
 
 agent-client-protocol.workspace = true
 async-trait.workspace = true
