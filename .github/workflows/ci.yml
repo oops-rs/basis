@@ -84,6 +84,30 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --all-features --locked
 
+  adapters:
+    name: Isolated adapter features
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check each adapter's dependency graph
+        run: python3 scripts/check-adapter-features.py
+
+      - name: Lint the adapters without optional bindings
+        run: cargo clippy --locked -p basis-host -p basis-tasks -p basis-a2a --no-default-features --all-targets -- -D warnings
+
+      - name: Test the minimal host, minimal task layer and default server separately
+        run: |
+          cargo test --locked -p basis-host --no-default-features
+          cargo test --locked -p basis-tasks --no-default-features
+          cargo test --locked -p basis-a2a
+
   sdk:
     name: SDK (${{ matrix.profile }})
     runs-on: ubuntu-latest
