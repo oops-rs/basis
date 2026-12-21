@@ -9,6 +9,13 @@
 //! card, handing a remote agent a task as `spawn "@<agent> …"` (ADR-0029) —
 //! is mentra's `a2a` client, configured through basis's `.basis/a2a.json`.
 //!
+//! # Workspace features
+//!
+//! Both workspace and hosted tasks are available by default. Enable
+//! `builtin-files` for bundled editors, `mcp` for MCP discovery or
+//! `a2a-client` for outgoing delegation and its configuration watch.
+//! The CLI selects all three. Inbound hops and deadlines work in every build.
+//!
 //! # Who runs a task
 //!
 //! By default, `basis-tasks`, and there is no second lifecycle here. Every

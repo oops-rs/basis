@@ -15,11 +15,11 @@ categories = ["development-tools", "command-line-utilities"]
 # The binary deliberately composes the full default SDK.
 basis = { workspace = true, default-features = true }
 basis-acp.workspace = true
-basis-a2a.workspace = true
+basis-a2a = { workspace = true, features = ["builtin-files", "mcp", "a2a-client"] }
 basis-host.workspace = true
 # The durable task layer (ADR-0019, D8): the CLI's lifecycle verbs are the
 # first client of this, not its implementation.
-basis-tasks.workspace = true
+basis-tasks = { workspace = true, default-features = true }
 
 # The bridge speaks ACP's transport traits without speaking ACP itself: it
 # relays frames between a websocket and the server basis-acp already serves.

@@ -121,6 +121,7 @@ async fn a_message_without_the_extension_is_hop_zero() {
 
 /// The other half of the extension: a served task's own `@agent` delegation is
 /// the next hop, and it tells the agent it reaches when it stops waiting.
+#[cfg(feature = "a2a-client")]
 #[tokio::test]
 async fn a_served_task_tells_the_agent_it_delegates_to_the_next_hop() {
     let downstream = Served::start_anonymous(ScriptedEndpoint::start(false), |config| config).await;

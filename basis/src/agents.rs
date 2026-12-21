@@ -33,6 +33,11 @@ pub use peer::{
     StillWorking,
 };
 
+/// The A2A metadata key shared by the server and outbound peers for
+/// [hop counts and deadlines](https://github.com/oops-rs/basis/blob/main/docs/a2a/hops-v1.md).
+/// Receiving a hop does not require an outbound client.
+pub const HOPS_EXTENSION: &str = "https://github.com/oops-rs/basis/blob/main/docs/a2a/hops-v1.md";
+
 /// What a resolver calls after its set changes — an agent added, removed or
 /// reached — so the description `spawn` is registered with is captured again
 /// (ADR-0031 §3). Shared, because every resolver of one open is handed the

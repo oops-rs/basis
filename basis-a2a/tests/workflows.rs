@@ -22,7 +22,9 @@ use basis_a2a::{
 };
 use fake_host::FakeHost;
 use futures::future::BoxFuture;
-use harness::{Reply, ScriptedEndpoint, Served, base_config, isolate_environment, user_message};
+#[cfg(feature = "builtin-files")]
+use harness::Reply;
+use harness::{ScriptedEndpoint, Served, base_config, isolate_environment, user_message};
 use serde_json::{Value, json};
 
 const EXTENSION: &str = "urn:example:a2a:workflows:v1";
@@ -114,6 +116,7 @@ fn send(text: &str, context_id: Option<&str>, immediately: bool) -> Value {
 }
 
 /// A model turn that writes `built.txt`: the `build` workflow's work.
+#[cfg(feature = "builtin-files")]
 fn write_built() -> Reply {
     Reply::ToolCall {
         name: "write".to_string(),
@@ -142,6 +145,7 @@ fn names(names: &[&str]) -> BTreeSet<String> {
 }
 
 /// Every message of `role` in `request`, joined.
+#[cfg(feature = "builtin-files")]
 fn said(request: &Value, role: &str) -> String {
     request["messages"]
         .as_array()
@@ -211,6 +215,7 @@ async fn a_request_allowed_no_workflow_starts_nothing() {
     assert!(served.model.requests().is_empty(), "no run was started");
 }
 
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn a_model_cannot_use_a_workflow_its_caller_is_closed_out_of() {
     // The model does what the caller asks whatever it was offered: it calls
@@ -256,6 +261,7 @@ async fn a_model_cannot_use_a_workflow_its_caller_is_closed_out_of() {
     assert!(!history.contains("closed to this caller"), "{history}");
 }
 
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn a_caller_allowed_the_workflow_gets_its_tools_and_skills() {
     let served = serve(ScriptedEndpoint::scripted(false, vec![write_built()])).await;
@@ -280,6 +286,7 @@ async fn a_caller_allowed_the_workflow_gets_its_tools_and_skills() {
     );
 }
 
+#[cfg(feature = "builtin-files")]
 #[tokio::test]
 async fn a_resumed_conversation_is_rebuilt_for_what_its_caller_is_allowed_now() {
     // Turn one answers in words; turn two, in the same conversation, reaches
@@ -757,6 +764,35 @@ fn a_task_from_before_the_server_had_workflows_is_stopped_when_it_opens() {
 }
 
 #[tokio::test]
+async fn a_follow_up_only_offers_the_workflow_tools_granted_now() {
+    // Both tools exist even without the optional file or client bindings.
+    let workflows = Workflows::declaring(EXTENSION)
+        .with_workflow(Workflow::new("start", "Start", "Delegate.").with_tools(["spawn"]))
+        .with_workflow(Workflow::new("wrap", "Wrap", "Summarize.").with_tools(["compact"]));
+    let served = Served::start_anonymous(ScriptedEndpoint::start(false), |config| {
+        config
+            .with_authenticator(Arc::new(Gateway))
+            .with_workflows(workflows)
+    })
+    .await;
+    let first = served
+        .as_token("alice|start")
+        .result("SendMessage", send("start", None, false))
+        .await;
+    let context = first["task"]["contextId"].as_str().unwrap();
+    assert_eq!(tools(&asked(&served.model, 0)), names(&["spawn"]));
+    let second = served
+        .as_token("alice|wrap")
+        .result("SendMessage", send("wrap", Some(context), false))
+        .await;
+    assert_eq!(
+        second["task"]["status"]["state"], "TASK_STATE_COMPLETED",
+        "{second}"
+    );
+    assert_eq!(tools(&asked(&served.model, 1)), names(&["compact"]));
+}
+
+#[tokio::test]
 async fn a_server_with_no_workflows_holds_nobody_to_any() {
     let served = Served::start_anonymous(ScriptedEndpoint::start(false), |config| {
         config.with_authenticator(Arc::new(Gateway))
@@ -772,8 +808,8 @@ async fn a_server_with_no_workflows_holds_nobody_to_any() {
             .clone();
         assert_eq!(task["status"]["state"], "TASK_STATE_COMPLETED", "{task}");
     }
-    assert!(
-        tools(&asked(&served.model, 0)).contains("grep"),
-        "the workspace's own roster"
-    );
+    let offered = tools(&asked(&served.model, 0));
+    assert!(offered.contains("spawn"), "{offered:?}");
+    #[cfg(feature = "builtin-files")]
+    assert!(offered.contains("grep"), "{offered:?}");
 }

@@ -11,6 +11,13 @@ homepage.workspace = true
 keywords = ["agent", "a2a", "llm", "harness", "mentra"]
 categories = ["development-tools"]
 
+[features]
+# Serving requests, including hosted tasks, needs no editor or outbound client.
+default = []
+builtin-files = ["basis-tasks/builtin-files"]
+mcp = ["basis-tasks/mcp"]
+a2a-client = ["basis-tasks/a2a-client"]
+
 [dependencies]
 # The event vocabulary a served task's journal is written in, read to turn a
 # run's progress into A2A status updates.
@@ -41,3 +48,12 @@ uuid.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["time", "test-util"] }
+
+# These end-to-end suites drive the bundled writer and the outgoing client.
+[[test]]
+name = "ask"
+required-features = ["builtin-files"]
+
+[[test]]
+name = "client"
+required-features = ["a2a-client"]

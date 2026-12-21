@@ -65,6 +65,24 @@ async fn a_call_without_the_token_or_the_version_is_refused() {
     );
 }
 
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn mcp_discovery_checks_the_served_workspaces_configuration() {
+    let served = Served::start().await;
+    // No external server should be needed to exercise discovery.
+    std::fs::write(served.workspace.path().join(".mcp.json"), "{").unwrap();
+    let result = served
+        .result(
+            "SendMessage",
+            json!({"message": user_message("hello", None)}),
+        )
+        .await;
+    let task = &result["task"];
+    assert_eq!(task["status"]["state"], "TASK_STATE_FAILED", "{task}");
+    assert!(task.to_string().contains(".mcp.json"), "{task}");
+    assert!(served.model.requests().is_empty());
+}
+
 #[tokio::test]
 async fn a_blocking_send_answers_with_the_completed_task_and_its_result() {
     let served = Served::start().await;

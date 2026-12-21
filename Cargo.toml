@@ -17,8 +17,8 @@ homepage = "https://github.com/oops-rs/basis"
 
 [workspace.dependencies]
 # The layers of ADR-0011, named here so each crate states which of them it is
-# built on and cargo resolves one version of each. Start SDK and host
-# edges without defaults so an adapter selects its own capabilities (ADR 0059).
+# built on and cargo resolves one version of each. Start SDK, host and task
+# dependencies without defaults. Adapters select their capabilities (ADR 0059).
 basis = { version = "0.29.0", path = "basis", default-features = false }
 basis-a2a = { version = "0.29.0", path = "basis-a2a" }
 basis-acp = { version = "0.29.0", path = "basis-acp" }
@@ -26,7 +26,7 @@ basis-host = { version = "0.29.0", path = "basis-host", default-features = false
 # The durable task layer (ADR-0017 over ADR-0019's substrate, D8): one crate
 # so the rules live once and are reachable from Rust, not only from the CLI
 # that is now merely their first client.
-basis-tasks = { version = "0.29.0", path = "basis-tasks" }
+basis-tasks = { version = "0.29.0", path = "basis-tasks", default-features = false }
 
 # The 0.28 floor's reason is the same shape as 0.27's: one host-observable,
 # source-breaking addition basis's code does not compile against unmodified.
