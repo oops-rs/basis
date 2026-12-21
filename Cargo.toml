@@ -295,7 +295,9 @@ basis-tasks = { version = "0.28.0", path = "basis-tasks" }
 # 0.39 separates source replay from compacted context and commits turn
 # accounting with responses and tool reservations. Stores written by it
 # need the new reader. Keep the migration notes with the Basis release.
-mentra = { version = "0.39.0", default-features = false }
+# 0.40 provides the store reader and a single model contract. Each SDK
+# feature forwards only its own adapter dependencies (ADR-0058).
+mentra = { version = "0.40.0", default-features = false }
 
 async-trait = "0.1"
 # ACP carries an image in a prompt as base64; basis's `PromptPart` carries the

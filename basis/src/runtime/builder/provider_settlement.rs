@@ -1,51 +1,12 @@
-//! Where this runtime's provider comes from, and what mentra's builder chain
-//! does with the answer.
-//!
-//! Settled once, early in `build_with`, because everything downstream — which
-//! mentra door is called, which id models resolve under — follows from it.
-//! Split out of `builder.rs` only for that function's size (whole-wave
-//! review, G6): the *knobs* that feed this ([`RuntimeBuilder::with_provider`],
-//! [`RuntimeBuilder::with_provider_instance`],
-//! [`RuntimeBuilder::with_registered_provider`],
-//! [`RuntimeBuilder::with_base_url`], [`RuntimeBuilder::with_api_key`]) stay
-//! there, because they are its public surface; what moved is the settling
-//! ([`settle`]) and the assembly ([`assemble`]), which are `build_with`'s own
-//! machinery and touch nothing else in the builder.
-//!
-//! [`RuntimeBuilder::with_provider`]: super::RuntimeBuilder::with_provider
-//! [`RuntimeBuilder::with_provider_instance`]: super::RuntimeBuilder::with_provider_instance
-//! [`RuntimeBuilder::with_registered_provider`]: super::RuntimeBuilder::with_registered_provider
-//! [`RuntimeBuilder::with_base_url`]: super::RuntimeBuilder::with_base_url
-//! [`RuntimeBuilder::with_api_key`]: super::RuntimeBuilder::with_api_key
+//! Resolve a single provider source and register it with Mentra.
 
+use super::{GatewayRingSpec, Wire, gateway_ring};
+use crate::{error::RunError, provider, runtime::credential::Credential};
 use mentra::{
-    BuiltinProvider, ProviderId,
+    BuiltinProvider, Provider, ProviderId,
     provider_core::{AuthScheme, responses, responses::ResponsesProvider},
 };
-
-use crate::{error::RunError, provider, runtime::credential::Credential};
-
-use super::{GatewayRingSpec, Wire, gateway_ring, gateway_ring::chat_completions_provider};
-
-/// A provider instance the host built, held until [`assemble`] hands it to the
-/// matching mentra registration seam.
-///
-/// Two parts because they are needed at two times. The `id` is read out of
-/// the instance's descriptor at either host-provider call: it is what
-/// `Runtime::provider` reports and what models resolve under, and holding it
-/// here is what lets `RuntimeBuilder`'s `Debug` and the ambiguity refusal name
-/// the instance without asking it again. The installer preserves which of
-/// mentra's two provider abstractions the host supplied: the runtime-level
-/// trait goes through `with_provider_instance`, while the provider-core trait
-/// goes through `with_registered_provider`. It is `FnOnce` because mentra
-/// takes either instance by value, and boxing that move is what keeps
-/// `RuntimeBuilder` free of a generic parameter a half-configured one would
-/// otherwise have to carry.
-pub(in crate::runtime) struct HostProvider {
-    pub(super) id: ProviderId,
-    pub(super) install:
-        Box<dyn FnOnce(mentra::RuntimeBuilder) -> mentra::RuntimeBuilder + Send + Sync>,
-}
+use std::sync::Arc;
 
 /// Where the provider a runtime runs on came from: an instance the host
 /// constructed, a ring of gateways basis builds members for, or basis's
@@ -53,7 +14,7 @@ pub(in crate::runtime) struct HostProvider {
 /// decides which; [`assemble`] is what each answer does to mentra's builder
 /// chain.
 pub(super) enum ProviderSource {
-    Host(HostProvider),
+    Host(Arc<dyn Provider>),
     /// The members are built at assembly, in `wire`, under `provider`'s id —
     /// the two things a ring still reads from the builder, exactly as a lone
     /// base URL does.
@@ -67,7 +28,7 @@ pub(super) enum ProviderSource {
 /// Settles which provider this runtime runs on, refusing an ambiguous
 /// statement before anything is resolved or assembled.
 ///
-/// A host-supplied instance, at either provider abstraction level, is an answer
+/// A host-supplied instance is an answer
 /// rather than a preference: with one present, resolution — and with it the
 /// environment — is skipped entirely, and `provider`/`base_url`/`api_key`/
 /// `gateway_ring` set beside it are each refused by name with
@@ -164,7 +125,7 @@ pub(super) fn settle(
 
 /// Every answer the builder holds to "which provider, at which endpoint".
 pub(super) struct Answers {
-    pub(super) host_provider: Option<HostProvider>,
+    pub(super) host_provider: Option<Arc<dyn Provider>>,
     pub(super) gateway_ring: Option<GatewayRingSpec>,
     pub(super) config_gateway_ring: Option<crate::GatewayRingConfig>,
     pub(super) provider: Option<BuiltinProvider>,
@@ -172,77 +133,74 @@ pub(super) struct Answers {
     pub(super) api_key: Option<String>,
 }
 
-/// Builds the mentra runtime on whichever provider `source` names: the host's
-/// matching door for an instance, registered under the id its descriptor
-/// reports, or basis's resolved choice, dispatched on `wire` the way
-/// [`RuntimeBuilder::with_wire`](super::RuntimeBuilder::with_wire) documents.
-///
-/// `build`, not `build_async`: no MCP server is ever registered at the
-/// runtime level, so there is nothing for the async constructor to connect.
-/// Workspace-owned connections arrive post-build (ADR-0018).
-///
-/// `request_fields` reach only providers basis builds itself: refused beside
-/// a host's instance, and for a preset with no base URL, rather than dropped.
+/// Register exactly one provider. Workspace MCP connections are opened
+/// separately after the runtime is built (ADR-0018).
 pub(super) fn assemble(
     source: ProviderSource,
     builder: mentra::RuntimeBuilder,
     wire: Wire,
     request_fields: serde_json::Map<String, serde_json::Value>,
 ) -> Result<(mentra::Runtime, ProviderId), RunError> {
-    match source {
+    let builder = match source {
         ProviderSource::Host(_) if !request_fields.is_empty() => {
-            Err(provider::ProviderError::AmbiguousProviderSource {
+            return Err(provider::ProviderError::AmbiguousProviderSource {
                 knob: "with_request_fields",
             }
-            .into())
+            .into());
         }
-        ProviderSource::Host(host) => Ok(((host.install)(builder).build()?, host.id)),
-        // Members built here in the wire named, then registered through the
-        // same provider-core seam a host's own instance takes. What the ring
-        // does after this point is mentra's (ADR-0027).
-        ProviderSource::Ring { spec, provider } => {
-            let ring = gateway_ring::assemble(spec, provider, wire, &request_fields)?;
-            let id = ProviderId::from(provider);
-            Ok((builder.with_registered_provider(ring).build()?, id))
-        }
-        ProviderSource::Resolved(choice) => {
-            let assembled = match (&choice.base_url, wire) {
-                (None, _) if !request_fields.is_empty() => {
-                    return Err(provider::ProviderError::RequestFieldsWithoutBaseUrl.into());
-                }
-                // mentra's own door for a compatible endpoint, keyed or not;
-                // filed under the resolved id so the model lookup finds it.
-                (Some(base_url), Wire::ChatCompletions) if request_fields.is_empty() => builder
-                    .with_openai_compatible(
-                        ProviderId::from(choice.provider),
-                        base_url,
-                        choice.api_key.clone(),
-                    ),
-                // Request fields are a provider-core setting, so with some
-                // the member-shaped instance is built here instead.
-                (Some(base_url), Wire::ChatCompletions) => builder.with_registered_provider(
-                    chat_completions_provider(
-                        choice.provider,
-                        base_url,
-                        Credential::new(choice.api_key.as_deref()),
-                    )
-                    .with_request_fields(request_fields),
-                ),
-                (Some(base_url), Wire::Responses) => builder.with_registered_provider(
-                    responses_provider(
-                        choice.provider,
-                        base_url,
-                        Credential::new(choice.api_key.as_deref()),
-                    )
-                    .with_request_fields(request_fields),
-                ),
-                // A preset takes a `String`; resolution hands one back for
-                // every keyed preset, and the two local ones ignore what they
-                // are given.
-                (None, _) => builder
-                    .with_provider(choice.provider, choice.api_key.clone().unwrap_or_default()),
-            };
-            Ok((assembled.build()?, ProviderId::from(choice.provider)))
+        ProviderSource::Host(host) => builder.with_provider_instance(host),
+        ProviderSource::Ring { spec, provider } => builder.with_provider_instance(
+            gateway_ring::assemble(spec, provider, wire, &request_fields)?,
+        ),
+        ProviderSource::Resolved(choice) => match choice.base_url {
+            Some(url) => builder.with_provider_instance(endpoint(
+                choice.provider,
+                &url,
+                Credential::new(choice.api_key.as_deref()),
+                wire,
+                request_fields,
+            )),
+            None if !request_fields.is_empty() => {
+                return Err(provider::ProviderError::RequestFieldsWithoutBaseUrl.into());
+            }
+            None => builder.with_provider(choice.provider, choice.api_key.unwrap_or_default()),
+        },
+    };
+    let runtime = builder.build()?;
+    // Registration captures the descriptor once. A second call into a
+    // host's descriptor must not choose a different model lookup key.
+    let id = runtime
+        .providers()
+        .into_iter()
+        .next()
+        .expect("a built runtime has a provider")
+        .id;
+    Ok((runtime, id))
+}
+
+/// A single endpoint and a ring member share URL, authentication and wire
+/// handling. Only the ring overlays per-member fields and model prefixes.
+pub(super) fn endpoint(
+    provider: BuiltinProvider,
+    base_url: &str,
+    credential: Credential,
+    wire: Wire,
+    fields: serde_json::Map<String, serde_json::Value>,
+) -> Arc<dyn Provider> {
+    match wire {
+        Wire::Responses => responses_provider(provider, base_url, credential)
+            .with_request_fields(fields)
+            .into_shared(),
+        Wire::ChatCompletions => {
+            use mentra::provider_core::chat_completions;
+            let mut definition = chat_completions::definition(ProviderId::from(provider), base_url);
+            definition.descriptor.display_name = Some(format!("OpenAI-compatible ({base_url})"));
+            if !credential.is_some() {
+                definition.auth_scheme = AuthScheme::None;
+            }
+            chat_completions::ChatCompletionsProvider::new(definition, credential)
+                .with_request_fields(fields)
+                .into_shared()
         }
     }
 }

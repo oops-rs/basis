@@ -78,7 +78,7 @@ async fn a_retained_clone_shares_the_endpoint_but_not_the_conversation() {
 
     let runtime = Arc::new(
         Runtime::builder()
-            .with_registered_provider(provider.clone())
+            .with_provider_instance(provider.clone())
             .with_ephemeral_history()
             .build()
             .expect("a registered provider builds without basis resolving another one"),
@@ -180,7 +180,7 @@ async fn a_retained_clone_prewarms_the_websocket_the_run_uses() {
         .with_runtime_builder(
             Runtime::builder()
                 .with_responses_transport(ResponsesTransport::WebSocket)
-                .with_registered_provider(provider.clone())
+                .with_provider_instance(provider.clone())
                 .with_ephemeral_history(),
         )
         .without_discovery()
@@ -207,7 +207,7 @@ async fn a_retained_clone_prewarms_the_websocket_the_run_uses() {
 }
 
 #[test]
-fn a_customized_anthropic_definition_uses_the_registered_provider_seam() {
+fn a_customized_anthropic_definition_uses_the_same_instance_registration() {
     let mut definition = provider_core::anthropic::definition();
     definition.descriptor.id = provider_core::ProviderId::new("custom-anthropic");
     definition.base_url = Some("http://127.0.0.1:1/".to_string());
@@ -218,7 +218,7 @@ fn a_customized_anthropic_definition_uses_the_registered_provider_seam() {
         );
 
     let runtime = Runtime::builder()
-        .with_registered_provider(provider)
+        .with_provider_instance(provider)
         .with_ephemeral_history()
         .build()
         .expect("a customized Anthropic provider builds without network access");

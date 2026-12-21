@@ -25,7 +25,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use mentra::{BuiltinProvider, ModelSelector, RuntimePolicy};
+use mentra::{BuiltinProvider, ModelSelector, Provider, RuntimePolicy};
 
 use crate::{
     approval::ApprovalGate,
@@ -43,7 +43,6 @@ use execution::{PolicyShaping, shared_policy, validate_target_names, workspace_p
 pub use gateway_ring::GatewayMember;
 pub(in crate::runtime) use gateway_ring::GatewayRingSpec;
 pub(crate) use history::History;
-pub(in crate::runtime) use provider_settlement::HostProvider;
 
 use super::{
     FileToolProfile, ResponsesStateMode, ResponsesTransport, RetryPolicy, Runtime,
@@ -164,13 +163,9 @@ pub struct RuntimeBuilder {
     /// request. `None` preserves the Mentra policy derived for this runtime;
     /// `Some` overlays only bytes, physical lines, and spill posture.
     tool_result_policy: Option<ToolResultPolicy>,
-    /// A provider the host constructed itself, through either the runtime-level
-    /// [`with_provider_instance`](Self::with_provider_instance) seam or the
-    /// provider-core [`with_registered_provider`](Self::with_registered_provider)
-    /// seam. When set, the provider question is answered: resolution never
-    /// runs, the environment is never read, and [`build`](Self::build) refuses
-    /// the knobs resolution would have read beside it.
-    host_provider: Option<HostProvider>,
+    /// Host instances skip environment lookup and use the same registration
+    /// as configured endpoints, including scoped Responses providers.
+    host_provider: Option<Arc<dyn Provider>>,
     /// Several gateways to one model, in preference order
     /// ([`with_gateway_ring`](Self::with_gateway_ring)). Like a host-supplied
     /// provider this answers the endpoint question in full: resolution never
@@ -199,7 +194,7 @@ impl std::fmt::Debug for RuntimeBuilder {
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field(
                 "provider_instance",
-                &self.host_provider.as_ref().map(|host| host.id.as_str()),
+                &self.host_provider.as_ref().map(|host| host.descriptor().id),
             )
             .field("gateway_ring", &self.gateway_ring)
             .field("config_gateway_ring", &self.config_gateway_ring)

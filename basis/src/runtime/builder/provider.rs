@@ -1,36 +1,15 @@
-//! How this runtime reaches a model — the provider half of
-//! [`RuntimeBuilder`](super::RuntimeBuilder).
-//!
-//! Every knob that answers *which service, at which endpoint, with which
-//! credential, spoken to how*: the closed enum and the host-constructed
-//! instance that replaces it (at either of mentra's provider abstraction
-//! levels), the base URL and the key, the model policy, the retry schedule a
-//! failing provider is waited out on, and the two wire questions (request
-//! format, and the transport the Responses format streams over).
-//!
-//! Sits beside [`provider_settlement`](super::provider_settlement), which is
-//! where these fields are *read*: the ambiguity rule that refuses an
-//! instance next to a resolution knob, and the assembly that turns whichever
-//! source won into a registered provider. Setting and settling are one
-//! responsibility split at the build boundary, and this is its near half.
+//! Model configuration and host-supplied providers for [`RuntimeBuilder`].
 
 use mentra::{BuiltinProvider, ModelSelector, Provider};
 
 use super::{
-    GatewayRingSpec, HostProvider, ResponsesStateMode, ResponsesTransport, RetryPolicy,
-    RuntimeBuilder, Wire,
+    GatewayRingSpec, ResponsesStateMode, ResponsesTransport, RetryPolicy, RuntimeBuilder, Wire,
 };
 use crate::runtime::ProviderRetry;
 
 impl RuntimeBuilder {
-    /// Names the provider basis resolves the credential and the models
-    /// against — one of the three knobs [`crate::provider`]'s resolution
-    /// reads, beside [`with_base_url`](Self::with_base_url) and
-    /// [`with_api_key`](Self::with_api_key). Like them it cannot sit beside a
-    /// either [`with_provider_instance`](Self::with_provider_instance) or
-    /// [`with_registered_provider`](Self::with_registered_provider): the
-    /// supplied provider already answers what this chooses, so
-    /// [`build`](Self::build) refuses the pair by name rather than ranking it.
+    /// Select the preset used for credential and model resolution. Supplying
+    /// it together with [`Self::with_provider_instance`] is ambiguous.
     pub fn with_provider(self, provider: BuiltinProvider) -> Self {
         Self {
             provider: Some(provider),
@@ -38,100 +17,20 @@ impl RuntimeBuilder {
         }
     }
 
-    /// Runs this runtime on a provider the *host* constructed, instead of one
-    /// basis resolves.
+    /// Use a host provider, a configured adapter from [`crate::provider_core`]
+    /// or a provider session scope. The last instance supplied wins.
     ///
-    /// mentra's own seam, surfaced: an implementation of
-    /// [`Provider`](crate::Provider) — a vendor SDK already living in the
-    /// host's process, a gateway spoken to in a shape basis has no preset
-    /// for, a scripted provider in a test — is registered under the id its
-    /// own descriptor reports. Every workspace on this runtime resolves
-    /// models against it and streams turns through it, and
-    /// [`Runtime::provider`](crate::Runtime::provider) reports its id.
+    /// Basis skips provider and credential discovery. Explicit provider, URL,
+    /// key, gateway and request-field settings conflict with an instance and
+    /// [`Self::build`] reports the conflicting setting. The host controls
+    /// the provider's wire and each workspace resolves models under its ID.
     ///
-    /// **An instance is an answer, not a preference.** With one supplied,
-    /// [`crate::provider`]'s resolution never runs: no environment variable
-    /// is read, no credential is looked up, and `build` stays as offline as
-    /// ever. The knobs resolution reads therefore cannot sit beside one —
-    /// [`with_provider`](Self::with_provider),
-    /// [`with_base_url`](Self::with_base_url) and
-    /// [`with_api_key`](Self::with_api_key) are each refused at
-    /// [`build`](Self::build) with
-    /// [`ProviderError::AmbiguousProviderSource`](crate::provider::ProviderError::AmbiguousProviderSource),
-    /// whichever order they were called in — a named refusal, the same
-    /// posture as the unattributed credential, because a silent priority is a
-    /// knob that silently stopped working. A `config.json`'s `provider` and
-    /// `base_url` yield instead ([`with_config`](Self::with_config) fills
-    /// emptiness, and the question is no longer empty), and
-    /// [`with_wire`](Self::with_wire) has nothing left to say: it is read
-    /// only under a base URL, and the instance speaks whatever wire it
-    /// implements.
-    ///
-    /// A later call replaces the earlier instance — the one-value rule every
-    /// single-valued knob here follows.
-    ///
-    /// The trait is re-exported at the crate root, and everything an
-    /// implementation touches as [`crate::runtime`]'s provider-authoring
-    /// re-exports, so a host writes one against `basis` alone.
-    ///
-    /// **`#[doc(hidden)]`, not private.** No production host has needed a
-    /// custom `Provider` yet, in this workspace or in nous — this stays the
-    /// seam for the one that does. What keeps it `pub` rather than
-    /// `pub(crate)`: `basis-acp/tests/acp/source.rs` calls it across the
-    /// crate boundary, and this crate's own integration tests do the same,
-    /// neither of which `pub(crate)` or `cfg(test)` can reach.
-    #[doc(hidden)]
+    /// A retained Responses clone can warm the shared connection. Mentra
+    /// keeps the response chain local to each conversation.
     #[must_use]
-    pub fn with_provider_instance<P>(self, provider: P) -> Self
-    where
-        P: Provider + 'static,
-    {
-        let id = provider.descriptor().id;
+    pub fn with_provider_instance<P: Provider + 'static>(self, provider: P) -> Self {
         Self {
-            host_provider: Some(HostProvider {
-                id,
-                install: Box::new(move |builder| builder.with_provider_instance(provider)),
-            }),
-            ..self
-        }
-    }
-
-    /// Runs this runtime on a low-level provider-core implementation the host
-    /// constructed, instead of one basis resolves.
-    ///
-    /// This is mentra's registered-provider seam, surfaced without another
-    /// adapter: a customized
-    /// [`provider_core::responses::ResponsesProvider`](crate::provider_core::responses::ResponsesProvider)
-    /// or
-    /// [`provider_core::anthropic::AnthropicProvider`](crate::provider_core::anthropic::AnthropicProvider)
-    /// goes straight through mentra's own bridge. It is distinct from
-    /// [`with_provider_instance`](Self::with_provider_instance), whose
-    /// [`Provider`](crate::Provider) is mentra's higher-level runtime trait.
-    ///
-    /// A host that needs the concrete Responses session after construction may
-    /// clone the provider before passing one clone here. `ResponsesProvider`'s
-    /// clone shares its session state, so opening a WebSocket through the
-    /// retained clone prewarms the same connection the registered clone's real
-    /// runs use; basis neither wraps that clone in a second provider nor
-    /// reimplements mentra's bridge.
-    ///
-    /// Like a runtime-level instance, a registered provider is an answer, not a
-    /// preference. Provider resolution and environment lookup are skipped, and
-    /// [`with_provider`](Self::with_provider),
-    /// [`with_base_url`](Self::with_base_url), and
-    /// [`with_api_key`](Self::with_api_key) are refused beside it at build time.
-    /// Calling either host-provider method again replaces the earlier answer.
-    #[must_use]
-    pub fn with_registered_provider<P>(self, provider: P) -> Self
-    where
-        P: mentra::provider_core::Provider + 'static,
-    {
-        let id = provider.descriptor().id;
-        Self {
-            host_provider: Some(HostProvider {
-                id,
-                install: Box::new(move |builder| builder.with_registered_provider(provider)),
-            }),
+            host_provider: Some(provider.into_shared()),
             ..self
         }
     }
@@ -236,13 +135,8 @@ impl RuntimeBuilder {
     /// [`Runtime`](crate::Runtime) states its own process facts and calls this
     /// itself if it wants a file to speak for them.
     ///
-    /// **A host-supplied provider leaves the file's `provider` and `base_url`
-    /// unread.** [`with_provider_instance`](Self::with_provider_instance) and
-    /// [`with_registered_provider`](Self::with_registered_provider) answer the
-    /// question those keys answer, and this method only ever fills emptiness —
-    /// so they yield silently where an explicit builder call is refused by
-    /// name. The model policy still arrives: which model is asked for is
-    /// orthogonal to who answers.
+    /// [`Self::with_provider_instance`] leaves the file's provider and base
+    /// URL unread. Its model policy still applies.
     #[must_use]
     pub fn with_config(self, config: &crate::Config) -> Self {
         // See the doc above: with an instance supplied the provider question

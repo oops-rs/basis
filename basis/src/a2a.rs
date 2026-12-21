@@ -95,8 +95,8 @@ use thiserror::Error;
 use crate::context::ContextScope;
 
 pub use configured::A2A_RETRY_BACKOFF;
+pub use mentra::a2a::SecretString;
 pub use mentra::a2a::{A2aAgentConfig, A2aLimits};
-pub use mentra::mcp::SecretString;
 pub use peer::A2aPeer;
 pub use reload::A2aReload;
 pub use watch::{A2aWatch, A2aWatchError, DEFAULT_A2A_WATCH_INTERVAL};

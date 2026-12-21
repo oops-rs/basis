@@ -11,29 +11,16 @@ homepage.workspace = true
 keywords = ["agent", "llm", "harness", "mentra", "sdk"]
 categories = ["development-tools"]
 
-# MCP is one binding of the tool contract, not a privileged subsystem
-# (ADR-0012), so an embedder can compile a basis that has never heard of it:
-# no `.mcp.json` discovery, no `McpConfig` on a run, no servers registered.
-# Default-on, because the binary and `basis-acp` both want it — a client's
-# `mcpServers` on `session/new` is the protocol's own concept.
-#
-# What this cannot drop is the weight underneath: mentra's MCP client is
-# unconditional upstream, so there is nothing to forward. Gating basis's half
-# still delivers the contract point — one seam, one adapter, droppable at
-# compile time — and the day mentra gates its MCP client too, this is where
-# that gets forwarded.
+# Each binding controls its discovery, registration and upstream client.
 [features]
 default = ["mcp", "a2a"]
-mcp = []
+mcp = ["mentra/mcp-client"]
 code-mode = ["dep:rquickjs"]
 # A2A is the agent-to-agent binding (ADR-0028) and sits beside `mcp` for the
 # same reason: one convention (`.basis/a2a.json`, the global `a2a.json`), one
 # adapter, droppable at compile time. Default-on so the file means the same
 # thing in every host built on the default features.
 #
-# Unlike `mcp`, this one does forward: mentra gates its A2A client behind its
-# own `a2a` feature, so turning this off drops the client and the `a2a-lf`
-# wire types underneath it rather than only basis's half.
 a2a = ["mentra/a2a", "dep:chrono"]
 
 # mentra streams the Responses wire format over HTTP+SSE or over a websocket,
@@ -53,10 +40,12 @@ a2a = ["mentra/a2a", "dep:chrono"]
 # fallback to HTTP+SSE: mentra fails the request instead, which is why the
 # builder method says so.
 responses-websocket = ["mentra/responses-websocket"]
+# The SDK never requests compressed bodies on its own.
+responses-zstd = ["mentra/responses-zstd"]
 
 [dependencies]
 rquickjs = { version = "0.14", features = ["futures"], optional = true }
-mentra.workspace = true
+mentra = { workspace = true, features = ["http-providers", "builtin-files"] }
 # The hops extension's deadline is RFC 3339 on the wire (ADR-0030 §9); chrono
 # is already in the tree through `a2a-lf`'s own types.
 chrono = { workspace = true, optional = true }

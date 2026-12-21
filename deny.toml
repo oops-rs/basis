@@ -12,8 +12,8 @@ db-urls = ["https://github.com/rustsec/advisory-db"]
 version = 2
 yanked = "deny"
 ignore = [
-    # Reviewed for 0.28.0. Revisit before the next release or when a2a-lf
-    # publishes the timestamp migration in a2aproject/a2a-rs#562.
+    # Reviewed for 0.29.0. Published a2a-lf through 0.4.4 still requires
+    # chrono. Recheck the timestamp dependency before the next release.
     { id = "RUSTSEC-2026-0543", reason = "A2A timestamps require chrono directly and through a2a-lf. This is an unmaintained notice with no patched release." },
 ]
 

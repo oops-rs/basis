@@ -31,7 +31,7 @@ fn the_documented_shape_becomes_an_agent() {
         config
             .headers
             .get("Authorization")
-            .map(mentra::mcp::SecretString::expose_secret),
+            .map(mentra::a2a::SecretString::expose_secret),
         Some(format!("Bearer {SECRET}").as_str()),
         "header values expand"
     );

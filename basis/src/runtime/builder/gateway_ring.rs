@@ -5,12 +5,12 @@
 //! base URL would be — the same URL normalization, the same wire, the same
 //! provider id — and the finished members are handed to mentra's
 //! [`GatewayRing`], which basis then registers through its own
-//! [`with_registered_provider`] seam. The rotation itself lives in mentra
+//! [`with_provider_instance`] seam. The rotation itself lives in mentra
 //! (ADR-0027): basis states which gateways exist and how patient to be, and
 //! never touches the provider after `build`.
 //!
 //! [`with_base_url`]: RuntimeBuilder::with_base_url
-//! [`with_registered_provider`]: RuntimeBuilder::with_registered_provider
+//! [`with_provider_instance`]: RuntimeBuilder::with_provider_instance
 
 #[cfg(test)]
 mod tests;
@@ -18,16 +18,16 @@ mod tests;
 use std::{path::PathBuf, sync::Arc};
 
 use mentra::{
-    BuiltinProvider, ProviderId,
+    BuiltinProvider,
     provider_core::{
-        AuthScheme, Provider, StripModelPrefix, chat_completions,
+        Provider, StripModelPrefix,
         gateway_ring::{GatewayRing, GatewayRingEvent, GatewayRingPolicy},
     },
 };
 
 use crate::{error::RunError, provider, runtime::credential::Credential};
 
-use super::{RuntimeBuilder, Wire, provider_settlement::responses_provider};
+use super::{RuntimeBuilder, Wire, provider_settlement::endpoint};
 
 /// One gateway in a ring: where it is, and the key it takes.
 ///
@@ -381,41 +381,9 @@ fn build_member(
         }
         fields.insert(name.clone(), value.clone());
     }
-    let built: Arc<dyn Provider> = match wire {
-        Wire::Responses => Arc::new(
-            responses_provider(provider, &base_url, credential).with_request_fields(fields),
-        ),
-        Wire::ChatCompletions => Arc::new(
-            chat_completions_provider(provider, &base_url, credential).with_request_fields(fields),
-        ),
-    };
+    let built = endpoint(provider, &base_url, credential, wire, fields);
     Ok(match &member.strip_model_prefix {
         Some(prefix) => Arc::new(StripModelPrefix::new(built, prefix.as_str())),
         None => built,
     })
-}
-
-/// The `chat/completions` counterpart of
-/// [`responses_provider`](super::provider_settlement::responses_provider):
-/// mentra's definition for that wire, aimed at `base_url`, filed under
-/// `provider`'s id, with no `Authorization` header at all when there is no
-/// key rather than an empty bearer.
-///
-/// A lone base URL on this wire goes through mentra's own
-/// `with_openai_compatible` door, which builds the same definition behind
-/// mentra's runtime-level `Provider`; a ring member has to be a provider-core
-/// instance, so the definition is built here at that level instead. So does
-/// a lone base URL with request fields, which only the provider-core
-/// instance takes.
-pub(super) fn chat_completions_provider(
-    provider: BuiltinProvider,
-    base_url: &str,
-    credential: Credential,
-) -> chat_completions::ChatCompletionsProvider<Credential> {
-    let mut definition = chat_completions::definition(ProviderId::from(provider), base_url);
-    definition.descriptor.display_name = Some(format!("OpenAI-compatible ({base_url})"));
-    if !credential.is_some() {
-        definition.auth_scheme = AuthScheme::None;
-    }
-    chat_completions::ChatCompletionsProvider::new(definition, credential)
 }

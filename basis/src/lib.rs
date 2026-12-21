@@ -160,17 +160,8 @@ pub use run::{
 };
 pub use runtime::{Runtime, RuntimeBuilder, ToolResultPolicy};
 pub use shell::ShellAccess;
-// Mentra's, deliberately. These are the types basis's own surface asks a
-// caller to *name* — a model to resolve, a provider to prefer, a provider to
-// *be* ([`RuntimeBuilder::with_provider_instance`]), the complete request and
-// paging options a [`RunProfile`] carries, or the provider-core family a host
-// customizes before [`RuntimeBuilder::with_registered_provider`]. Re-exporting
-// them is what keeps that from meaning "add mentra to your manifest, pinned to
-// whatever version basis happens to resolve". A skew there is a type error
-// with no explanation in it. Everything else mentra owns stays behind
-// `mentra::`, where an embedder that wants the runtime itself already is —
-// except what implementing `Provider` touches, which is [`runtime`]'s
-// provider-authoring re-export, beside the executor set and for its reason.
+// Provider types are re-exported so host implementations and configured
+// adapters use the exact protocol version linked by the runtime.
 /// What kind of file some bytes are, and a name safe to save one under: what
 /// a host serving or sending files needs (ADR-0041), re-exported for the same
 /// reason as [`tools`]'s authoring types — so a crate built on basis need not
