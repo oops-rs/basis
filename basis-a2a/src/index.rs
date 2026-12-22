@@ -762,4 +762,44 @@ mod tests {
         let error = Index::open(dir.path()).err().expect("refused");
         assert!(error.to_string().contains("broken.json"), "{error}");
     }
+
+    #[test]
+    fn concurrent_updates_on_same_record_preserve_both_since_and_finished_ms() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = std::sync::Arc::new(Index::open(dir.path()).unwrap());
+        let id = "7".repeat(32);
+        let caller = Principal::anonymous();
+        index
+            .reserve(&caller)
+            .publish(&record(&id, "ctx", 1))
+            .unwrap();
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let i1 = std::sync::Arc::clone(&index);
+        let b1 = std::sync::Arc::clone(&barrier);
+        let id1 = id.clone();
+        let t1 = std::thread::spawn(move || {
+            b1.wait();
+            i1.reached(&id1, "working", 10).unwrap();
+        });
+        let i2 = std::sync::Arc::clone(&index);
+        let b2 = std::sync::Arc::clone(&barrier);
+        let id2 = id.clone();
+        let t2 = std::thread::spawn(move || {
+            b2.wait();
+            i2.finish(&id2, 20).unwrap();
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let loaded = Index::open(dir.path()).unwrap().get(&id).unwrap();
+        assert_eq!(loaded.finished_ms, Some(20));
+        // If `reached` ran first, `since` is preserved alongside `finished_ms`;
+        // if `finish` ran first, `reached` is a no-op because `finished_ms.is_some()`.
+        // In neither ordering may `reached` overwrite `finished_ms`.
+        assert_eq!(loaded.status_ms(), 20);
+        // Settled task is removed from `unsettled` admission set.
+        let slot = index.reserve(&caller);
+        assert!(slot.unsettled.is_empty());
+    }
 }

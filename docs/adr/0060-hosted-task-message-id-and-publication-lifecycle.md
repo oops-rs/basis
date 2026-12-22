@@ -73,25 +73,45 @@ backwards-compatible additions:
    or undriven, and concurrent `SubscribeToTask`, `CancelTask`, workflow
    withdrawal, and `A2aService::shutdown` wait for finalization to complete
    (with `shutdown` atomically blocking post-shutdown driver creation and
-   draining in-flight `published` / `aborted` callbacks). `Index::persist`
-   also performs a best-effort Unix directory `sync_all` on initial record
-   creation (outside the index lock, without falsely reporting unpublished
-   once `<id>.json` is already renamed into place).
+   draining in-flight `published` / `aborted` callbacks).
+5. **Coalesced initial directory sync and per-record update locking.**
+   `Index::persist` performs a file `sync_all` before atomic `rename(2)` and,
+   on initial record creation (`Reservation::publish`), coordinates Unix
+   directory `sync_all` through an epoch-based group committer (`DirSyncer`):
+   each publisher receives a post-rename epoch and waits until a fresh
+   `File::open(dir)?.sync_all()` that started strictly *after* its own rename
+   has finished. Single-publisher traffic pays zero coalescing wait, while
+   concurrent publishes amortize into a shared directory flush without
+   reducing per-ack durability. Subsequent in-place updates (`reached`,
+   `finish`, `withdraw`) serialize via striped per-record locks so disk I/O
+   runs outside the global index map mutex, and `watch_status` waits one
+   `POLL` interval before background-stamping intermediate status so fast
+   unobserved tasks avoid a redundant pre-`finish` `sync_all`.
 
-## Side-Effect and Crash Boundary
+## Side-Effect, Crash, and Power-Loss Boundary
 
 - **Idempotent / reversible zone (`start`):** A two-phase host persists
   prepared metadata and its `(principal, message_id)` duplicate fence without
   performing irreversible external side effects.
 - **Irreversible zone (`published` onward):** Irreversible execution starts
   only in `published(id)`. `settled(id)` remains a pure idempotent waiter.
-- **Process crash window:** If the process terminates (e.g. `SIGKILL` or
-  power loss) between `start` returning and index publication completing, no
-  in-process callback can run. On restart, the host must reconcile unfinished
-  prepared/working records to failed without replaying unknown side effects,
-  preserving its `(principal, message_id)` duplicate fence. `A2aService::open`
-  awaits `settled` only for unsettled records in the A2A index and never
-  re-invokes `start`, `published`, or `aborted`.
+- **Process crash (`SIGKILL` / abort) vs. power loss:**
+  - *Process crash:* Guaranteed once the temp file is synced and atomically
+    renamed into `tasks/<id>.json` in the OS filesystem namespace. If the
+    process dies *before* `rename(2)`, `<id>.json` does not exist and no
+    in-process callback can run; on restart the host reconciles unfinished
+    prepared records to failed without replaying unknown side effects, keeping
+    its `(principal, message_id)` duplicate fence. If the process dies *after*
+    `rename(2)`, `Index::open` reloads `<id>.json` and `A2aService::open`
+    awaits `settled` without re-invoking `start`, `published`, or `aborted`.
+  - *Power loss / kernel panic:* Guaranteed when both the file `sync_all()`
+    (before `rename(2)`) and the coalesced parent-directory `sync_all()`
+    (started after `rename(2)`, completed before `Reservation::publish`
+    returns and before `published(id)` runs) succeed. If opening or syncing
+    the directory fails *after* `rename(2)` already made `<id>.json` visible,
+    the error is logged rather than rolling back to `aborted` (which would
+    contradict on-disk state across a process restart), and the group
+    committer does not advance its durable epoch.
 
 ## Consequences
 

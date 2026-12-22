@@ -2121,3 +2121,349 @@ async fn pre_publish_cancellation_on_stream_aborts_and_releases_stream_slot() {
     assert!(completed, "second stream should succeed cleanly: {last:?}");
     service.shutdown().await;
 }
+
+/// Deterministic write-phase failure (moving `state/tasks` away so temp-file
+/// creation fails before `rename`): returns `INTERNAL_ERROR`, invokes
+/// `TaskHost::aborted` immediately, releases single-slot capacity with zero
+/// `Busy`, rejects replaying the failed `messageId`, and accepts a fresh
+/// `messageId` as soon as the directory is restored.
+#[tokio::test]
+async fn index_write_failure_when_tasks_dir_moved_aborts_and_recovers() {
+    let root = tempfile::tempdir().unwrap();
+    let a2a_dir = root.path().join("a2a");
+    let host =
+        Arc::new(TwoPhaseTestHost::open(root.path().join("host"), a2a_dir.clone(), 1).unwrap());
+    let alice = Principal::new("alice").unwrap();
+    let service = A2aService::open(
+        ServeConfig::hosted(identity(), a2a_dir.clone(), Arc::clone(&host) as _)
+            .with_principal(alice.clone(), BearerToken::new("tok").unwrap())
+            .with_live_task_quota(1),
+    )
+    .unwrap();
+
+    let tasks_dir = a2a_dir.join("tasks");
+    let unavailable = a2a_dir.join("unavailable");
+    fs::rename(&tasks_dir, &unavailable).unwrap();
+
+    let err = service
+        .send_message(
+            &alice,
+            msg_req("write-fail-msg", "never-launch", None, false),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, error_code::INTERNAL_ERROR);
+
+    // Restore directory immediately and verify aborted ran synchronously,
+    // capacity is already free, failed task never launched, replay is refused,
+    // and a fresh messageId succeeds with zero Busy.
+    fs::rename(&unavailable, &tasks_dir).unwrap();
+
+    let trace = host.trace();
+    assert_eq!(trace.starts.len(), 1);
+    assert_eq!(trace.aborted.len(), 1);
+    assert!(trace.published.is_empty());
+    assert!(trace.launches.is_empty());
+    assert_eq!(host.active_count(), 0);
+    assert_eq!(
+        service
+            .list_tasks(&alice, list_all())
+            .await
+            .unwrap()
+            .total_size,
+        0
+    );
+
+    let replay_err = service
+        .send_message(
+            &alice,
+            msg_req("write-fail-msg", "never-launch", None, false),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(replay_err.code, error_code::INVALID_PARAMS);
+
+    let SendMessageResponse::Task(ok) = service
+        .send_message(&alice, msg_req("fresh-after-write-fail", "ok", None, false))
+        .await
+        .unwrap()
+    else {
+        panic!("expected task")
+    };
+    assert_eq!(ok.status.state, TaskState::Completed);
+    assert_eq!(host.trace().launches.len(), 1);
+    service.shutdown().await;
+}
+
+/// Deterministic post-rename directory-sync failure (`chmod 0o300` on `tasks/`
+/// allows temp create, write, file `sync_all`, and atomic `rename`, while
+/// `File::open(&tasks_dir)` fails with `EACCES`): publication must NOT roll
+/// back to `aborted` (because `<id>.json` is already visible on disk), must
+/// not deadlock, must invoke `published` once, and must recover consistently
+/// across restart without duplicate execution.
+#[cfg(unix)]
+#[tokio::test]
+async fn index_dir_sync_failure_after_rename_preserves_publication_and_restart_consistency() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let a2a_dir = root.path().join("a2a");
+    let host_dir = root.path().join("host");
+    let alice = Principal::new("alice").unwrap();
+    let tasks_dir = a2a_dir.join("tasks");
+
+    let task_id = {
+        let host = Arc::new(TwoPhaseTestHost::open(host_dir.clone(), a2a_dir.clone(), 2).unwrap());
+        let service = A2aService::open(
+            ServeConfig::hosted(identity(), a2a_dir.clone(), Arc::clone(&host) as _)
+                .with_principal(alice.clone(), BearerToken::new("tok").unwrap()),
+        )
+        .unwrap();
+
+        // Write+execute without read: create/write/rename succeed, `File::open(dir)` fails.
+        fs::set_permissions(&tasks_dir, fs::Permissions::from_mode(0o300)).unwrap();
+        let res = service
+            .send_message(&alice, msg_req("dir-sync-fail-msg", "work", None, false))
+            .await;
+        // Restore 0o700 immediately before any assertions so cleanup always succeeds.
+        fs::set_permissions(&tasks_dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let SendMessageResponse::Task(task) = res.unwrap() else {
+            panic!("expected task")
+        };
+        assert_eq!(task.status.state, TaskState::Completed);
+        assert!(tasks_dir.join(format!("{}.json", task.id)).exists());
+
+        let trace = host.trace();
+        assert_eq!(trace.published.len(), 1);
+        assert_eq!(trace.launches.len(), 1);
+        assert!(trace.aborted.is_empty());
+        service.shutdown().await;
+        task.id
+    };
+
+    // Restart: index loads `<task_id>.json`, no duplicate execution, replay rejected.
+    let host2 = Arc::new(TwoPhaseTestHost::open(host_dir, a2a_dir.clone(), 2).unwrap());
+    let service2 = A2aService::open(
+        ServeConfig::hosted(identity(), a2a_dir, Arc::clone(&host2) as _)
+            .with_principal(alice.clone(), BearerToken::new("tok").unwrap()),
+    )
+    .unwrap();
+    let fetched = service2
+        .get_task(
+            &alice,
+            GetTaskRequest {
+                id: task_id.clone(),
+                history_length: None,
+                tenant: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(fetched.status.state, TaskState::Completed);
+    assert!(host2.trace().starts.is_empty());
+    assert!(host2.trace().published.is_empty());
+    assert!(host2.trace().launches.is_empty());
+
+    let replay_err = service2
+        .send_message(&alice, msg_req("dir-sync-fail-msg", "work", None, false))
+        .await
+        .unwrap_err();
+    assert_eq!(replay_err.code, error_code::INVALID_PARAMS);
+    service2.shutdown().await;
+}
+
+/// Concurrent publishers mixing deterministic rename failures and successes:
+/// coalesced directory sync unblocks cleanly when peers fail pre-rename, failed
+/// tasks abort with zero launches, succeeding tasks publish once and survive
+/// restart.
+#[tokio::test]
+async fn concurrent_publishers_with_mixed_rename_failure_and_success_coalesce_cleanly() {
+    let root = tempfile::tempdir().unwrap();
+    let a2a_dir = root.path().join("a2a");
+    let host_dir = root.path().join("host");
+    let alice = Principal::new("alice").unwrap();
+
+    let host = Arc::new(TwoPhaseTestHost::open(host_dir.clone(), a2a_dir.clone(), 8).unwrap());
+    let service = A2aService::open(
+        ServeConfig::hosted(identity(), a2a_dir.clone(), Arc::clone(&host) as _)
+            .with_principal(alice.clone(), BearerToken::new("tok").unwrap())
+            .with_live_task_quota(8),
+    )
+    .unwrap();
+
+    let mut joins = Vec::new();
+    for i in 0..6 {
+        let svc = service.clone();
+        let caller = alice.clone();
+        let prompt = if i == 1 || i == 4 {
+            "inject-index-failure"
+        } else {
+            "ok"
+        };
+        joins.push(tokio::spawn(async move {
+            (
+                i,
+                svc.send_message(&caller, msg_req(&format!("mix-{i}"), prompt, None, false))
+                    .await,
+            )
+        }));
+    }
+
+    let mut succeeded = Vec::new();
+    let mut failed = 0;
+    for j in joins {
+        let (i, res) = j.await.unwrap();
+        if i == 1 || i == 4 {
+            assert_eq!(res.unwrap_err().code, error_code::INTERNAL_ERROR);
+            failed += 1;
+        } else {
+            let SendMessageResponse::Task(task) = res.unwrap() else {
+                panic!("expected task")
+            };
+            assert_eq!(task.status.state, TaskState::Completed);
+            succeeded.push(task.id);
+        }
+    }
+    assert_eq!(failed, 2);
+    assert_eq!(succeeded.len(), 4);
+
+    let trace = host.trace();
+    assert_eq!(trace.starts.len(), 6);
+    assert_eq!(trace.aborted.len(), 2);
+    assert_eq!(trace.published.len(), 4);
+    assert_eq!(trace.launches.len(), 4);
+    assert_eq!(host.active_count(), 0);
+    assert_eq!(
+        service
+            .list_tasks(&alice, list_all())
+            .await
+            .unwrap()
+            .total_size,
+        4
+    );
+    service.shutdown().await;
+
+    // Remove the two synthetic fault-injection directories (`tasks/<id>.json`)
+    // before reopening the index.
+    for aborted_id in &trace.aborted {
+        let blocker = a2a_dir.join("tasks").join(format!("{aborted_id}.json"));
+        assert!(blocker.is_dir(), "expected injected directory blocker");
+        fs::remove_dir(&blocker).unwrap();
+    }
+
+    // Restart confirms exactly the 4 published tasks exist and none re-launch.
+    let host2 = Arc::new(TwoPhaseTestHost::open(host_dir, a2a_dir.clone(), 8).unwrap());
+    let service2 = A2aService::open(
+        ServeConfig::hosted(identity(), a2a_dir, Arc::clone(&host2) as _)
+            .with_principal(alice.clone(), BearerToken::new("tok").unwrap()),
+    )
+    .unwrap();
+    assert_eq!(
+        service2
+            .list_tasks(&alice, list_all())
+            .await
+            .unwrap()
+            .total_size,
+        4
+    );
+    assert!(host2.trace().launches.is_empty());
+    service2.shutdown().await;
+}
+
+/// Verifies `watch_status` deferral still stamps `Working` immediately on
+/// explicit `GetTask` observation and stamps unobserved tasks after `POLL`.
+#[tokio::test]
+async fn watch_status_stamps_observed_and_long_running_tasks_after_deferral() {
+    let root = tempfile::tempdir().unwrap();
+    let a2a_dir = root.path().join("a2a");
+    let host = Arc::new(
+        TwoPhaseTestHost::open(root.path().join("host"), a2a_dir.clone(), 4)
+            .unwrap()
+            .holding(),
+    );
+    let alice = Principal::new("alice").unwrap();
+    let service = A2aService::open(
+        ServeConfig::hosted(identity(), a2a_dir, Arc::clone(&host) as _)
+            .with_principal(alice.clone(), BearerToken::new("tok").unwrap()),
+    )
+    .unwrap();
+
+    // Task 1: explicitly read immediately (< POLL) -> stamps Working now.
+    let SendMessageResponse::Task(t1) = service
+        .send_message(&alice, msg_req("obs-now", "hold", None, true))
+        .await
+        .unwrap()
+    else {
+        panic!("expected task")
+    };
+    assert_eq!(t1.status.state, TaskState::Working);
+    let ts1 = t1.status.timestamp.expect("timestamp");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let t1_again = service
+        .get_task(
+            &alice,
+            GetTaskRequest {
+                id: t1.id.clone(),
+                history_length: None,
+                tenant: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(t1_again.status.timestamp, Some(ts1));
+
+    // Task 2: unobserved for > POLL (250ms) -> background watch stamps it
+    // before our later `GetTask` read.
+    let accepted_at = chrono::Utc::now();
+    let SendMessageResponse::Task(t2) = service
+        .send_message(&alice, msg_req("obs-bg", "hold", None, true))
+        .await
+        .unwrap()
+    else {
+        panic!("expected task")
+    };
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let t2_later = service
+        .get_task(
+            &alice,
+            GetTaskRequest {
+                id: t2.id.clone(),
+                history_length: None,
+                tenant: None,
+            },
+        )
+        .await
+        .unwrap();
+    let t2_ts = t2_later.status.timestamp.expect("timestamp");
+    let after_sleep = chrono::Utc::now();
+    assert!(t2_ts.timestamp_millis() >= accepted_at.timestamp_millis() - 5);
+    assert!(
+        t2_ts.timestamp_millis() <= after_sleep.timestamp_millis() - 150,
+        "timestamp should reflect earlier entry ({t2_ts}), not late GetTask ({after_sleep})"
+    );
+
+    host.release_workers();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let cur = service
+                .get_task(
+                    &alice,
+                    GetTaskRequest {
+                        id: t2.id.clone(),
+                        history_length: None,
+                        tenant: None,
+                    },
+                )
+                .await
+                .unwrap();
+            if cur.status.state == TaskState::Completed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("held tasks complete after release");
+    service.shutdown().await;
+}
