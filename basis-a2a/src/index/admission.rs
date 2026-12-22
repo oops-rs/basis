@@ -2,7 +2,11 @@
 //! choice of predecessor. A principal counts starts that are not yet in
 //! the durable task map. No synchronous lock is held over a host call.
 
-use std::{collections::HashMap, io, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    sync::Arc,
+};
 
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
@@ -13,6 +17,10 @@ pub(super) struct Entries {
     pub(super) tasks: HashMap<String, Record>,
     contexts: HashMap<(String, String), Head>,
     starting: HashMap<String, usize>,
+    /// Task ids per principal whose `finished_ms` is still `None`, so
+    /// [`Index::reserve`] inspects only unsettled tasks instead of scanning
+    /// every historical record.
+    unsettled: HashMap<String, HashSet<String>>,
 }
 
 struct Head {
@@ -36,7 +44,33 @@ impl Entries {
                 id: record.id.clone(),
                 serial: Arc::default(),
             });
+        if record.finished_ms.is_none() {
+            self.unsettled
+                .entry(record.principal.clone())
+                .or_default()
+                .insert(record.id.clone());
+        } else {
+            self.mark_settled(&record.principal, &record.id);
+        }
         self.tasks.insert(record.id.clone(), record);
+    }
+
+    /// Replaces an existing task record after an in-place update (`reached`,
+    /// `finish`, `withdraw`), keeping the `unsettled` index in sync.
+    pub(super) fn update(&mut self, record: Record) {
+        if record.finished_ms.is_some() {
+            self.mark_settled(&record.principal, &record.id);
+        }
+        self.tasks.insert(record.id.clone(), record);
+    }
+
+    fn mark_settled(&mut self, principal: &str, id: &str) {
+        if let Some(live) = self.unsettled.get_mut(principal) {
+            live.remove(id);
+            if live.is_empty() {
+                self.unsettled.remove(principal);
+            }
+        }
     }
 }
 
@@ -87,8 +121,11 @@ impl Index {
         let earlier = *count;
         *count += 1;
         let unsettled = entries
-            .tasks
-            .values()
+            .unsettled
+            .get(caller.name())
+            .into_iter()
+            .flat_map(|ids| ids.iter())
+            .filter_map(|id| entries.tasks.get(id))
             .filter(|task| task.finished_ms.is_none() && caller.owns(&task.principal))
             .map(|task| task.key.clone())
             .collect();

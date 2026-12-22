@@ -298,8 +298,11 @@ impl A2aService {
         let watching = self.clone().watch_status(record.clone());
         self.inner.runtime.spawn(async move {
             // The watch ends with the run: a settled task's time is the
-            // run's to record.
+            // run's to record. Bias toward `run` so a task already settled on
+            // open or completion records `finished_ms` directly without an
+            // extra intermediate status write.
             tokio::select! {
+                biased;
                 () = run => {}
                 () = watching => {}
             }
@@ -315,10 +318,15 @@ impl A2aService {
     /// when a caller first asked after it.
     async fn watch_status(self, record: Record) {
         loop {
+            // Wait one poll interval before background-stamping intermediate
+            // status: explicit caller reads (`GetTask`, `ListTasks`, streams,
+            // push monitors) call `observed` directly, while fast tasks that
+            // settle within `POLL` avoid an immediately-overwritten `since`
+            // disk sync right before `finish`.
+            tokio::time::sleep(POLL).await;
             // A look that fails is tried again on the next beat; a host
             // that cannot say where its task stands is not news every 100ms.
             let _ = self.observed(&record).await;
-            tokio::time::sleep(POLL).await;
         }
     }
 

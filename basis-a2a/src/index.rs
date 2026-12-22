@@ -21,6 +21,8 @@
 //! resumable by the CLI, and a hosted one is still its host's.
 
 mod admission;
+#[cfg(unix)]
+mod sync;
 
 use admission::Entries;
 use std::{
@@ -29,6 +31,8 @@ use std::{
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
+#[cfg(unix)]
+use sync::DirSyncer;
 
 use a2a::Part;
 use basis_tasks::TaskHandle;
@@ -317,10 +321,22 @@ pub(crate) fn task_id_of(handle: &TaskHandle) -> &str {
         .map_or(handle.as_str(), |(_, id)| id)
 }
 
+/// Number of striped per-record write locks guarding read-modify-write
+/// updates in [`Index::update`] so disk I/O runs outside the global index map
+/// mutex while still serializing concurrent updates to the same task id.
+const RECORD_LOCK_STRIPES: usize = 64;
+
 /// Every record this server has written, in memory, over one directory.
 pub(crate) struct Index {
     dir: PathBuf,
     entries: Mutex<Entries>,
+    /// Striped per-record locks acquired strictly *before* `entries` inside
+    /// [`update`](Self::update) so `persist` runs without holding `entries`.
+    record_locks: Box<[Mutex<()>]>,
+    /// Coalesces concurrent directory `sync_all()` calls on initial publish
+    /// without weakening per-publish durability.
+    #[cfg(unix)]
+    dir_sync: DirSyncer,
 }
 
 impl Index {
@@ -345,14 +361,33 @@ impl Index {
             })?;
             entries.add(record);
         }
+        let record_locks = (0..RECORD_LOCK_STRIPES)
+            .map(|_| Mutex::new(()))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
         Ok(Self {
             dir,
             entries: Mutex::new(entries),
+            record_locks,
+            #[cfg(unix)]
+            dir_sync: DirSyncer::default(),
         })
     }
 
     fn entries(&self) -> MutexGuard<'_, Entries> {
         self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn record_lock(&self, id: &str) -> MutexGuard<'_, ()> {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in id.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        let stripe = (hash as usize) % self.record_locks.len();
+        self.record_locks[stripe]
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -437,42 +472,55 @@ impl Index {
     }
 
     /// Changes `id`'s record with `change`, which says whether it changed
-    /// anything, and returns the record as it then stands. Read, changed and
-    /// written under one hold of the map, so two changes to one record
-    /// cannot each write over the other: a status reached and a settling
-    /// recorded at the same moment both stand.
+    /// anything, and returns the record as it then stands. Serialized per
+    /// record id so two changes to one record cannot each write over the other
+    /// (a status reached and a settling recorded at the same moment both
+    /// stand), while keeping disk persistence outside the global index map
+    /// lock so concurrent tasks do not block on each other's `sync_all`.
     fn update(
         &self,
         id: &str,
         change: impl FnOnce(&mut Record) -> bool,
     ) -> io::Result<Option<Record>> {
-        let records = &mut self.entries().tasks;
-        let Some(record) = records.get(id) else {
-            return Ok(None);
+        let _record_guard = self.record_lock(id);
+        let (mut record, changed) = {
+            let entries = self.entries();
+            let Some(record) = entries.tasks.get(id) else {
+                return Ok(None);
+            };
+            let mut record = record.clone();
+            let changed = change(&mut record);
+            (record, changed)
         };
-        let mut record = record.clone();
-        if change(&mut record) {
+        if changed {
             self.persist(&record, false)?;
-            records.insert(record.id.clone(), record.clone());
+            self.entries().update(record.clone());
+        } else {
+            // Re-read not required; `_record_guard` held since snapshot.
+            let _ = &mut record;
         }
         Ok(Some(record))
     }
 
     fn persist(&self, record: &Record, sync_dir: bool) -> io::Result<()> {
         let bytes = serde_json::to_vec(record).map_err(io::Error::other)?;
+        #[cfg(unix)]
+        let prepare = sync_dir.then(|| self.dir_sync.begin_prepare());
         let mut temporary = NamedTempFile::new_in(&self.dir)?;
         temporary.write_all(&bytes)?;
         temporary.as_file().sync_all()?;
         temporary
             .persist(self.dir.join(format!("{}.json", record.id)))
             .map_err(|error| error.error)?;
-        // Best-effort directory sync on initial file creation after the rename
-        // has already made `<id>.json` visible: never fail back to
-        // "unpublished" once the directory entry exists on disk, and avoid a
-        // redundant directory fsync under the index lock on subsequent updates.
+        // Coalesced best-effort directory sync on initial file creation after
+        // the rename has already made `<id>.json` visible: every caller waits
+        // until a `dir.sync_all()` started strictly *after* its own rename has
+        // finished, preserving per-publish power-loss durability while
+        // amortizing concurrent publishes into one barrier.
         #[cfg(unix)]
-        if sync_dir && let Ok(dir) = fs::File::open(&self.dir) {
-            let _ = dir.sync_all();
+        if let Some(prepare) = prepare {
+            let epoch = prepare.finish_rename();
+            self.dir_sync.sync(&self.dir, epoch);
         }
         #[cfg(not(unix))]
         let _ = sync_dir;
