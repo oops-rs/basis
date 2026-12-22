@@ -5,6 +5,39 @@ All six crates — `basis`, `basis-host`, `basis-tasks`, `basis-acp`,
 live in `docs/adr/`; this file says what changed for someone upgrading.
 Releases before 0.15.0 are described by their tags and ADRs only.
 
+## 0.30.1 — 2026-12-22
+
+Additive. Mentra stays at 0.40.0 and mentra-provider at 0.12.0. Rust 1.95 and
+JSONL schema 4 remain supported.
+
+- **`basis-a2a` hosted lifecycle (`HostedStart::message_id` and `TaskHost::{published, aborted}`):**
+  - `HostedStart` (already `#[non_exhaustive]`) now carries the validated
+    initial A2A `messageId` consistently across HTTP+JSON, JSON-RPC, and direct
+    `A2aService` calls, keeping identity (`principal`, `attributes`,
+    `workflows`), routing (`context_id`, `continues`, `metadata`), and
+    deduplication (`(principal, message_id)`) strictly separate.
+  - `TaskHost` gains default no-op hooks `published(&self, id: &str)` and
+    `aborted(&self, id: &str)` (mutually exclusive, at most once in the
+    accepting process; never invoked on `A2aService::open` restart recovery or
+    `SubscribeToTask`). Two-phase hosts can prepare in `start`, launch
+    irreversible work in `published`, release capacity immediately in `aborted`
+    on index persistence failure or pre-publish cancellation, and keep
+    `settled` a pure read-only waiter.
+  - Post-publish finalization (`store_push_config`, `published`, and `drive`)
+    is cancel-safe and serialized behind a per-task publication gate so
+    `SubscribeToTask`, `CancelTask`, workflow withdrawal, and
+    `A2aService::shutdown` observe finalized state and drain in-flight
+    `published`/`aborted` callbacks cleanly.
+  - Index persistence coalesces concurrent Unix directory `sync_all()` calls on
+    initial publish via an epoch-based group committer without weakening
+    per-publish durability, moves in-place `Index::update` disk I/O outside the
+    global index lock via striped per-record locks, tracks unsettled tasks per
+    principal for O(live) admission checks, and defers background `watch_status`
+    by one `POLL` interval so fast tasks avoid a redundant pre-`finish` sync.
+
+See [ADR 0060](https://github.com/oops-rs/basis/blob/v0.30.1/docs/adr/0060-hosted-task-message-id-and-publication-lifecycle.md)
+and the [two-phase hosted example](https://github.com/oops-rs/basis/blob/v0.30.1/basis-a2a/examples/two_phase_hosted.rs).
+
 ## 0.30.0 — 2026-12-21
 
 **Bundled file tools, MCP and outbound A2A are now opt-in for `basis-a2a`.**

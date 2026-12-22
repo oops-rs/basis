@@ -1,6 +1,6 @@
 # 0060 — A hosted task receives its initial messageId and publication outcome
 
-> Status: Proposed · 2026-12-22
+> Status: Accepted · 2026-12-22
 > Amends [`0033-a-host-may-run-the-tasks-it-serves.md`](0033-a-host-may-run-the-tasks-it-serves.md)
 > and [`0048-a-hosted-task-knows-its-id-its-callers-chain-and-its-files.md`](0048-a-hosted-task-knows-its-id-its-callers-chain-and-its-files.md).
 > Preserves [`0056-admission-and-conversation-order.md`](0056-admission-and-conversation-order.md).
