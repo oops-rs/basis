@@ -483,7 +483,7 @@ impl Index {
         change: impl FnOnce(&mut Record) -> bool,
     ) -> io::Result<Option<Record>> {
         let _record_guard = self.record_lock(id);
-        let (mut record, changed) = {
+        let (record, changed) = {
             let entries = self.entries();
             let Some(record) = entries.tasks.get(id) else {
                 return Ok(None);
@@ -495,9 +495,6 @@ impl Index {
         if changed {
             self.persist(&record, false)?;
             self.entries().update(record.clone());
-        } else {
-            // Re-read not required; `_record_guard` held since snapshot.
-            let _ = &mut record;
         }
         Ok(Some(record))
     }
@@ -801,5 +798,47 @@ mod tests {
         // Settled task is removed from `unsettled` admission set.
         let slot = index.reserve(&caller);
         assert!(slot.unsettled.is_empty());
+    }
+
+    #[test]
+    fn failed_update_persist_leaves_in_memory_record_and_unsettled_set_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path()).unwrap();
+        let id = "6".repeat(32);
+        let caller = Principal::anonymous();
+        index
+            .reserve(&caller)
+            .publish(&record(&id, "ctx", 1))
+            .unwrap();
+
+        let tasks_dir = dir.path().join("tasks");
+        let unavailable = dir.path().join("unavailable");
+        fs::rename(&tasks_dir, &unavailable).unwrap();
+
+        assert!(index.reached(&id, "working", 10).is_err());
+        assert!(index.finish(&id, 20).is_err());
+        assert!(
+            index
+                .withdraw(
+                    &id,
+                    Withdrawn {
+                        reason: "closed".into(),
+                        at_ms: 30,
+                    },
+                )
+                .is_err()
+        );
+
+        let unchanged = index.get(&id).unwrap();
+        assert_eq!(unchanged.since, None);
+        assert_eq!(unchanged.finished_ms, None);
+        assert_eq!(unchanged.withdrawn, None);
+        assert_eq!(index.reserve(&caller).unsettled.len(), 1);
+
+        // Restore and verify subsequent finish succeeds and clears unsettled.
+        fs::rename(&unavailable, &tasks_dir).unwrap();
+        index.finish(&id, 40).unwrap();
+        assert_eq!(index.get(&id).unwrap().finished_ms, Some(40));
+        assert!(index.reserve(&caller).unsettled.is_empty());
     }
 }

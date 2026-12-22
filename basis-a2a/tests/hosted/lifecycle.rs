@@ -41,6 +41,7 @@ use super::harness::sse_events;
 enum JournalOutcome {
     Prepared,
     Working,
+    Asking(String),
     Completed(String),
     Failed(String),
     Canceled,
@@ -59,6 +60,9 @@ impl JournalRecord {
         match &self.outcome {
             JournalOutcome::Prepared => HostedStanding::Submitted,
             JournalOutcome::Working => HostedStanding::Working,
+            JournalOutcome::Asking(question) => HostedStanding::InputRequired {
+                parts: vec![Part::text(question.clone())],
+            },
             JournalOutcome::Completed(text) => HostedStanding::Completed {
                 parts: vec![Part::text(text.clone())],
             },
@@ -2222,6 +2226,13 @@ async fn index_dir_sync_failure_after_rename_preserves_publication_and_restart_c
 
         // Write+execute without read: create/write/rename succeed, `File::open(dir)` fails.
         fs::set_permissions(&tasks_dir, fs::Permissions::from_mode(0o300)).unwrap();
+        if fs::File::open(&tasks_dir).is_ok() {
+            // Running as a privileged UID (e.g. root) bypasses DAC read bits;
+            // restore permissions and skip rather than passing vacuously.
+            fs::set_permissions(&tasks_dir, fs::Permissions::from_mode(0o700)).unwrap();
+            service.shutdown().await;
+            return;
+        }
         let res = service
             .send_message(&alice, msg_req("dir-sync-fail-msg", "work", None, false))
             .await;
@@ -2273,11 +2284,11 @@ async fn index_dir_sync_failure_after_rename_preserves_publication_and_restart_c
     service2.shutdown().await;
 }
 
-/// Concurrent publishers mixing deterministic rename failures and successes:
-/// coalesced directory sync unblocks cleanly when peers fail pre-rename, failed
-/// tasks abort with zero launches, succeeding tasks publish once and survive
-/// restart.
-#[tokio::test]
+/// Concurrent publishers mixing deterministic rename failures and successes on
+/// a multi-threaded runtime: coalesced directory sync unblocks cleanly when
+/// peers fail pre-rename, failed tasks abort with zero launches, succeeding
+/// tasks publish once and survive restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn concurrent_publishers_with_mixed_rename_failure_and_success_coalesce_cleanly() {
     let root = tempfile::tempdir().unwrap();
     let a2a_dir = root.path().join("a2a");
@@ -2292,16 +2303,19 @@ async fn concurrent_publishers_with_mixed_rename_failure_and_success_coalesce_cl
     )
     .unwrap();
 
+    let start_gate = Arc::new(tokio::sync::Barrier::new(6));
     let mut joins = Vec::new();
     for i in 0..6 {
         let svc = service.clone();
         let caller = alice.clone();
+        let gate = Arc::clone(&start_gate);
         let prompt = if i == 1 || i == 4 {
             "inject-index-failure"
         } else {
             "ok"
         };
         joins.push(tokio::spawn(async move {
+            gate.wait().await;
             (
                 i,
                 svc.send_message(&caller, msg_req(&format!("mix-{i}"), prompt, None, false))
@@ -2413,9 +2427,10 @@ async fn watch_status_stamps_observed_and_long_running_tasks_after_deferral() {
         .unwrap();
     assert_eq!(t1_again.status.timestamp, Some(ts1));
 
-    // Task 2: unobserved for > POLL (250ms) -> background watch stamps it
-    // before our later `GetTask` read.
-    let accepted_at = chrono::Utc::now();
+    // Task 2: transition standing *after* `send_message(..., return_immediately=true)`
+    // returns, without any caller reading it for 350ms (> POLL = 100ms).
+    // `watch_status` must stamp the new `InputRequired` status within POLL
+    // rather than leaving it unstamped until the late `GetTask` read.
     let SendMessageResponse::Task(t2) = service
         .send_message(&alice, msg_req("obs-bg", "hold", None, true))
         .await
@@ -2423,7 +2438,17 @@ async fn watch_status_stamps_observed_and_long_running_tasks_after_deferral() {
     else {
         panic!("expected task")
     };
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    let t2_initial_ts = t2.status.timestamp.expect("initial timestamp");
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let asked_at = chrono::Utc::now();
+    {
+        let mut state = host.state.lock().unwrap();
+        let job = state.jobs.get_mut(&t2.id).expect("job");
+        job.record.outcome = JournalOutcome::Asking("confirm?".into());
+        job.standing.send_replace(job.record.standing());
+    }
+    // Wait well past POLL (100ms) with zero caller reads.
+    tokio::time::sleep(Duration::from_millis(350)).await;
     let t2_later = service
         .get_task(
             &alice,
@@ -2435,12 +2460,17 @@ async fn watch_status_stamps_observed_and_long_running_tasks_after_deferral() {
         )
         .await
         .unwrap();
-    let t2_ts = t2_later.status.timestamp.expect("timestamp");
     let after_sleep = chrono::Utc::now();
-    assert!(t2_ts.timestamp_millis() >= accepted_at.timestamp_millis() - 5);
+    assert_eq!(t2_later.status.state, TaskState::InputRequired);
+    let t2_ts = t2_later.status.timestamp.expect("timestamp");
     assert!(
-        t2_ts.timestamp_millis() <= after_sleep.timestamp_millis() - 150,
-        "timestamp should reflect earlier entry ({t2_ts}), not late GetTask ({after_sleep})"
+        t2_ts > t2_initial_ts,
+        "watch_status must stamp new state after initial Working ({t2_initial_ts}): got {t2_ts}"
+    );
+    assert!(
+        t2_ts.timestamp_millis() >= asked_at.timestamp_millis() - 5
+            && t2_ts.timestamp_millis() <= after_sleep.timestamp_millis() - 150,
+        "watch_status should have stamped near asked_at ({asked_at}), not late GetTask ({after_sleep}): got {t2_ts}"
     );
 
     host.release_workers();

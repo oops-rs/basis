@@ -117,8 +117,11 @@ impl Drop for LeaderGuard<'_> {
     fn drop(&mut self) {
         if !self.finished {
             let mut state = self.syncer.lock();
+            // Do NOT advance `completed_epoch` on unwind: the directory sync
+            // never finished, so any coalesced follower waiting on
+            // `epoch <= flush_up_to` must wake, take over leadership, and run
+            // its own post-rename sync attempt.
             state.syncing = false;
-            state.completed_epoch = state.completed_epoch.max(self.flush_up_to);
             self.syncer.ready.notify_all();
         }
     }
@@ -284,7 +287,7 @@ mod tests {
     fn concurrent_publishers_coalesce_and_every_rename_precedes_its_sync() {
         const N: usize = 6;
         let dir = tempfile::tempdir().unwrap();
-        let syncer = Arc::new(DirSyncer::with_window(Duration::from_millis(200)));
+        let syncer = Arc::new(DirSyncer::with_window(Duration::from_secs(2)));
         let entered = Arc::new(Barrier::new(N));
         let renamed_count = Arc::new(AtomicUsize::new(0));
         let sync_calls = Arc::new(AtomicUsize::new(0));
@@ -406,26 +409,124 @@ mod tests {
     }
 
     #[test]
-    fn panic_during_dir_sync_releases_leader_lock_for_followers() {
+    fn rename_during_in_flight_sync_waits_for_a_subsequent_post_rename_sync() {
         let dir = tempfile::tempdir().unwrap();
         let syncer = Arc::new(DirSyncer::with_window(Duration::ZERO));
+        let (in_sync_tx, in_sync_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let sync_calls = Arc::new(AtomicUsize::new(0));
+        let rename2_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let second_sync_saw_rename2 = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
         let g1 = syncer.begin_prepare();
         let e1 = g1.finish_rename();
         let s1 = Arc::clone(&syncer);
         let p1 = dir.path().to_path_buf();
-        let panicked = std::thread::spawn(move || {
-            s1.sync_with(&p1, e1, |_| -> io::Result<()> {
-                panic!("simulated panic during dir sync");
+        let c1 = Arc::clone(&sync_calls);
+        let leader = std::thread::spawn(move || {
+            s1.sync_with(&p1, e1, |_| {
+                c1.fetch_add(1, Ordering::SeqCst);
+                in_sync_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(())
             });
-        })
-        .join();
-        assert!(panicked.is_err());
+        });
 
-        // Subsequent publisher must not deadlock and must succeed cleanly.
+        // Wait until Leader 1 is actively inside `sync_op` for epoch 1.
+        in_sync_rx.recv().unwrap();
+
+        // Thread 2 completes its rename *while* Leader 1's sync is in flight.
         let g2 = syncer.begin_prepare();
         let e2 = g2.finish_rename();
-        syncer.sync_with(dir.path(), e2, |_| Ok(()));
+        assert_eq!(e2, 2);
+        rename2_done.store(true, Ordering::SeqCst);
+
+        let (t2_done_tx, t2_done_rx) = std::sync::mpsc::channel();
+        let s2 = Arc::clone(&syncer);
+        let p2 = dir.path().to_path_buf();
+        let c2 = Arc::clone(&sync_calls);
+        let r2 = Arc::clone(&rename2_done);
+        let saw = Arc::clone(&second_sync_saw_rename2);
+        let follower = std::thread::spawn(move || {
+            s2.sync_with(&p2, e2, |_| {
+                assert!(r2.load(Ordering::SeqCst));
+                saw.store(true, Ordering::SeqCst);
+                c2.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            });
+            t2_done_tx.send(()).unwrap();
+        });
+
+        // Thread 2 must remain blocked while Leader 1 is still syncing epoch 1.
+        assert!(t2_done_rx.recv_timeout(Duration::from_millis(30)).is_err());
+
+        // Release Leader 1; Thread 2 must run a *second* sync started after e2.
+        release_tx.send(()).unwrap();
+        leader.join().unwrap();
+        follower.join().unwrap();
+
+        assert_eq!(sync_calls.load(Ordering::SeqCst), 2);
+        assert!(second_sync_saw_rename2.load(Ordering::SeqCst));
+        assert_eq!(syncer.snapshot(), (0, 2, 2, 2));
+    }
+
+    #[test]
+    fn panic_during_dir_sync_lets_coalesced_follower_take_over_and_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let syncer = Arc::new(DirSyncer::with_window(Duration::ZERO));
+        let (leader_entered_tx, leader_entered_rx) = std::sync::mpsc::channel();
+        let (release_panic_tx, release_panic_rx) = std::sync::mpsc::channel();
+        let (follower_done_tx, follower_done_rx) = std::sync::mpsc::channel();
+        let follower_synced = Arc::new(AtomicUsize::new(0));
+
+        // Both publishers finish `rename` before the leader starts syncing, so
+        // the leader snapshots `flush_up_to == 2` covering both epochs.
+        let g1 = syncer.begin_prepare();
+        let g2 = syncer.begin_prepare();
+        let e1 = g1.finish_rename();
+        let e2 = g2.finish_rename();
+        assert_eq!((e1, e2), (1, 2));
+
+        let s1 = Arc::clone(&syncer);
+        let p1 = dir.path().to_path_buf();
+        let leader = std::thread::spawn(move || {
+            s1.sync_with(&p1, e1, |_| -> io::Result<()> {
+                leader_entered_tx.send(()).unwrap();
+                release_panic_rx.recv().unwrap();
+                panic!("simulated panic during dir sync");
+            });
+        });
+
+        // Deterministically wait until Leader 1 is inside `sync_op` with
+        // `syncing == true` and `flush_up_to == 2`.
+        leader_entered_rx.recv().unwrap();
+
+        let s2 = Arc::clone(&syncer);
+        let p2 = dir.path().to_path_buf();
+        let fs2 = Arc::clone(&follower_synced);
+        let follower = std::thread::spawn(move || {
+            s2.sync_with(&p2, e2, |_| {
+                fs2.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            });
+            follower_done_tx.send(()).unwrap();
+        });
+
+        // Follower must stay parked while Leader 1 is syncing.
+        assert!(
+            follower_done_rx
+                .recv_timeout(Duration::from_millis(30))
+                .is_err()
+        );
+
+        // Trigger panic in Leader 1.
+        release_panic_tx.send(()).unwrap();
+        assert!(leader.join().is_err());
+
+        // The coalesced follower must NOT return without syncing; it takes over
+        // leadership, runs its sync_op, and advances durable_epoch to 2.
+        follower.join().unwrap();
+        assert_eq!(follower_synced.load(Ordering::SeqCst), 1);
         assert_eq!(syncer.snapshot(), (0, 2, 2, 2));
     }
 }
