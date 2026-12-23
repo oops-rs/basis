@@ -26,7 +26,7 @@ responses-websocket = ["http-providers", "mentra/responses-websocket"]
 responses-zstd = ["http-providers", "mentra/responses-zstd"]
 
 [dependencies]
-rquickjs = { version = "0.14", features = ["futures"], optional = true }
+rquickjs = { version = "0.15", features = ["futures"], optional = true }
 mentra.workspace = true
 # The hops extension's deadline is RFC 3339 on the wire (ADR-0030 §9); chrono
 # is already in the tree through `a2a-lf`'s own types.

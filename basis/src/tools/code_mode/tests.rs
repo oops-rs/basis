@@ -175,6 +175,25 @@ async fn script_time_stops_busy_and_idle_scripts() {
 }
 
 #[tokio::test]
+async fn a_queued_job_that_throws_fails_the_script_with_what_it_threw() {
+    let source = "queueMicrotask(() => { throw new Error('from a job') }); \
+        await new Promise(() => {})";
+    let error = evaluate_with_slow_tool(source, Duration::from_secs(30))
+        .await
+        .unwrap_err();
+    assert!(error.contains("from a job"), "{error}");
+}
+
+#[tokio::test]
+async fn a_script_stopped_inside_a_queued_job_reports_its_time_limit() {
+    let source = "await null; while (true) {}";
+    let error = evaluate_with_slow_tool(source, Duration::from_millis(50))
+        .await
+        .unwrap_err();
+    assert!(error.contains("50ms"), "{error}");
+}
+
+#[tokio::test]
 async fn time_inside_tool_calls_is_not_script_time() {
     // Three calls in sequence, queued ones included, outlast the script's
     // own allowance several times over.

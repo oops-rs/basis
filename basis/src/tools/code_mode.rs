@@ -10,8 +10,8 @@ use std::{
 
 use mentra::tool::ToolResultContent;
 use rquickjs::{
-    AsyncContext, AsyncRuntime, CatchResultExt, Ctx, Exception, Function, IntoJs, Object, Promise,
-    Value as JsValue,
+    AsyncContext, AsyncRuntime, CatchResultExt, CaughtError, Ctx, Exception, Function, IntoJs,
+    JobError, Object, Promise, Value as JsValue,
 };
 use serde_json::Value;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
@@ -262,25 +262,38 @@ async fn run(
         }
         .await
         .catch(&ctx)
-        .map_err(|error| {
-            let mut message = error.to_string();
-            if message.len() > JSON_BYTES {
-                let boundary = message.floor_char_boundary(JSON_BYTES - 3);
-                message.truncate(boundary);
-                message.push_str("...");
-            }
-            message
-        })
+        .map_err(|error| bounded(error.to_string()))
     });
 
     tokio::select! {
         // An interrupted busy script fails here with the engine's own error.
-        result = evaluation => result.map_err(|error| {
-            if clock.expired() { clock.timed_out() } else { error }
-        }),
+        result = evaluation => match result {
+            Ok(Ok(value)) => Ok(value),
+            _ if clock.expired() => Err(clock.timed_out()),
+            Ok(Err(error)) => Err(error),
+            // A queued job threw outside the script's own promise.
+            Err(job) => Err(context.with(|ctx| thrown(&ctx, &job)).await),
+        },
         () = clock.wait_expired() => Err(clock.timed_out()),
         _ = stop.changed() => Err("JavaScript evaluation stopped".into()),
     }
+}
+
+/// What a queued job threw, worded as the script's own exceptions are.
+fn thrown(ctx: &Ctx<'_>, job: &JobError) -> String {
+    let raised = job.into_value(ctx).map(|value| ctx.throw(value));
+    match raised {
+        Ok(error) | Err(error) => bounded(CaughtError::from_error(ctx, error).to_string()),
+    }
+}
+
+fn bounded(mut message: String) -> String {
+    if message.len() > JSON_BYTES {
+        let boundary = message.floor_char_boundary(JSON_BYTES - 3);
+        message.truncate(boundary);
+        message.push_str("...");
+    }
+    message
 }
 
 fn tool<'js>(
