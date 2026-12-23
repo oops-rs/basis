@@ -201,7 +201,7 @@ The SDK defaults and JSONL schema 4 are unchanged.
 
 ```toml
 [dependencies]
-basis = "0.30.2"
+basis = "0.31.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -251,7 +251,7 @@ println!("{}", second_turn.final_message.unwrap_or_default());
 ### Feature Flags
 
 For an embedded model and host tools use
-`basis = { version = "0.30.2", default-features = false }` and
+`basis = { version = "0.31.0", default-features = false }` and
 `Runtime::builder().with_provider_instance(provider)`.
 The [offline example](basis/examples/explicit_host.rs) runs in this configuration.
 

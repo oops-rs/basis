@@ -5,6 +5,21 @@ All six crates — `basis`, `basis-host`, `basis-tasks`, `basis-acp`,
 live in `docs/adr/`; this file says what changed for someone upgrading.
 Releases before 0.15.0 are described by their tags and ADRs only.
 
+## 0.31.0 — 2026-12-23
+
+**Mentra moves to 0.41.0**, and mentra-provider stays at 0.12.0. Basis's own
+API and behavior are unchanged. Rust 1.95 and JSONL schema 4 remain supported.
+
+- A host that names `mentra` itself must raise it to 0.41 in the same change.
+  Basis's public API is made of mentra's types, so two mentra versions in one
+  build do not fit together: the compiler reports a trait such as
+  `ExecutableTool` as not satisfied and notes "multiple different versions of
+  crate `mentra`". Basis 0.30.2 fails that way beside mentra 0.41.
+- `cargo tree -i mentra` should name one version.
+- Mentra 0.41 adds `A2aRpcError::AgentBusy`, read from the `basisReason` marker
+  basis-a2a has sent since 0.30.2, and makes that enum `#[non_exhaustive]`. See
+  its [changelog](https://github.com/oops-rs/mentra/blob/v0.41.0/CHANGELOG.md).
+
 ## 0.30.2 — 2026-12-23
 
 A security fix for `code-mode`, and one addition to `basis-a2a`. Mentra stays
