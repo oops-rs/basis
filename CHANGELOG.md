@@ -5,6 +5,32 @@ All six crates — `basis`, `basis-host`, `basis-tasks`, `basis-acp`,
 live in `docs/adr/`; this file says what changed for someone upgrading.
 Releases before 0.15.0 are described by their tags and ADRs only.
 
+## 0.30.2 — 2026-12-23
+
+A security fix for `code-mode`, and one addition to `basis-a2a`. Mentra stays
+at 0.40.0 and mentra-provider at 0.12.0. Rust 1.95 and JSONL schema 4 remain
+supported.
+
+- **Upgrade if you enable `code-mode`.** `rquickjs` moves from 0.14 to 0.15 for
+  [RUSTSEC-2026-0709](https://rustsec.org/advisories/RUSTSEC-2026-0709): the
+  older engine has use-after-free and buffer overflow bugs that ordinary
+  JavaScript can reach, and `code-mode` runs model-written JavaScript in the
+  host process. The feature is off by default in the SDK. An exception thrown
+  by a queued job (`queueMicrotask`) now fails the script with that error; it
+  was only printed before.
+- **`basis-a2a` says when a refusal is only "busy".** A message refused for the
+  live-task quota, for a context still working on its last task, or by a host's
+  `HostError::Busy` now carries `basisReason: AGENT_BUSY` in its `ErrorInfo`
+  metadata, on JSON-RPC and HTTP+JSON. The same message may be accepted once an
+  earlier task settles. The code (`-32004`), `reason` and `domain` are
+  unchanged, and refusals that waiting does not cure are not marked.
+- **`HostError::Busy` reads differently to callers:** "the agent is busy; send
+  again once an earlier task settles". The old text blamed the caller's own
+  context, which was wrong when the host was full of other callers' work. A
+  client that matched that text should read `basisReason`.
+
+See [ADR 0061](https://github.com/oops-rs/basis/blob/v0.30.2/docs/adr/0061-a-busy-refusal-says-so.md).
+
 ## 0.30.1 — 2026-12-22
 
 Additive. Mentra stays at 0.40.0 and mentra-provider at 0.12.0. Rust 1.95 and

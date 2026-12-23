@@ -14,7 +14,7 @@ Back up your session stores before the first write.
 
 ```toml
 [dependencies]
-basis = "0.30.1"
+basis = "0.30.2"
 ```
 
 | Feature | Default | Effect |
@@ -37,14 +37,14 @@ Disabling editors leaves workspace access checks available to host tools.
 ## Adapter features
 
 Choose bindings at each dependency that uses them. A program serving its
-own `TaskHost` can depend on `basis-a2a = "0.30.1"` directly. If it also
+own `TaskHost` can depend on `basis-a2a = "0.30.2"` directly. If it also
 runs a model with Code Mode and Responses WebSocket, it can use the following
 combination.
 
 ```toml
 [dependencies]
-basis = { version = "0.30.1", default-features = false, features = ["code-mode", "responses-websocket"] }
-basis-a2a = "0.30.1"
+basis = { version = "0.30.2", default-features = false, features = ["code-mode", "responses-websocket"] }
+basis-a2a = "0.30.2"
 ```
 
 This selects `code-mode`, `responses-websocket` and `http-providers` on the
@@ -1017,7 +1017,7 @@ directly:
 
 ```toml
 [dependencies]
-basis-tasks = "0.30.1"
+basis-tasks = "0.30.2"
 ```
 
 ```rust
