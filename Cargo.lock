@@ -1532,9 +1532,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "mentra"
-version = "0.40.0"
+version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46d7fa37f24105c85bf3702d05fd0d1d8fd5ad613c8d3ceb901449e93585e947"
+checksum = "3a47b9ab1e93c59b82e67afe852f6804e2f534905943905a864d7c282e50f3b5"
 dependencies = [
  "a2a-lf",
  "async-trait",
