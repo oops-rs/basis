@@ -24,7 +24,9 @@ use fake_host::FakeHost;
 use futures::future::BoxFuture;
 #[cfg(feature = "builtin-files")]
 use harness::Reply;
-use harness::{ScriptedEndpoint, Served, base_config, isolate_environment, user_message};
+use harness::{
+    ScriptedEndpoint, Served, base_config, basis_reason, isolate_environment, user_message,
+};
 use serde_json::{Value, json};
 
 const EXTENSION: &str = "urn:example:a2a:workflows:v1";
@@ -195,6 +197,7 @@ async fn a_request_allowed_no_workflow_starts_nothing() {
             .contains("without any"),
         "{unsigned}"
     );
+    assert_eq!(basis_reason(&unsigned), None, "{unsigned}");
     assert_eq!(
         served
             .as_token("alice")
@@ -209,6 +212,7 @@ async fn a_request_allowed_no_workflow_starts_nothing() {
         .call("SendMessage", send("hello", None, false))
         .await;
     assert_eq!(none["error"]["code"], error_code::UNSUPPORTED_OPERATION);
+    assert_eq!(basis_reason(&none), None, "{none}");
     let message = none["error"]["message"].as_str().unwrap();
     assert!(message.contains("The platform team can open one"), "{none}");
 

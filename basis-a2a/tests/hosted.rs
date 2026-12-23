@@ -24,7 +24,7 @@ use basis_a2a::{
 use chrono::{Duration as Span, Utc};
 use fake_host::{FakeHost, REFUSED};
 use futures::future::BoxFuture;
-use harness::{Served, TOKEN, sse_events, user_message};
+use harness::{Served, TOKEN, basis_reason, sse_events, user_message};
 use serde_json::{Value, json};
 
 const HOPS: &str = "https://github.com/oops-rs/basis/blob/main/docs/a2a/hops-v1.md";
@@ -42,6 +42,21 @@ async fn serve(host: &Arc<FakeHost>, configure: impl FnOnce(ServeConfig) -> Serv
     let state = tempfile::tempdir().unwrap();
     let config = configure(hosted(&state, host).with_token(BearerToken::new(TOKEN).unwrap()));
     Served::start_config(config, state, Some(TOKEN.to_string())).await
+}
+
+/// `SendMessage` over HTTP+JSON, refused.
+async fn rest_send(served: &Served, body: Value) -> Value {
+    let card = served.card().await;
+    let url = card["supportedInterfaces"][1]["url"].as_str().unwrap();
+    let response = served
+        .caller()
+        .request(reqwest::Method::POST, &format!("{url}/message:send"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    response.json().await.unwrap()
 }
 
 fn answer() -> Vec<Part> {
@@ -340,9 +355,12 @@ async fn a_busy_context_is_the_wait_error_and_a_refusal_is_the_callers() {
         busy["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("still working; wait for it to settle"),
+            .contains("the agent is busy; send again"),
         "{busy}"
     );
+    assert_eq!(basis_reason(&busy), Some("AGENT_BUSY"), "{busy}");
+    let busy = rest_send(&served, send("again", first["contextId"].as_str(), true)).await;
+    assert_eq!(basis_reason(&busy), Some("AGENT_BUSY"), "{busy}");
 
     let refused = served.call("SendMessage", send(REFUSED, None, true)).await;
     assert_eq!(refused["error"]["code"], error_code::INVALID_PARAMS);
@@ -409,14 +427,24 @@ async fn the_live_task_quota_counts_hosted_tasks_that_have_not_settled() {
     let host = FakeHost::held();
     let served = serve(&host, |config| config.with_live_task_quota(1)).await;
     served.result("SendMessage", send("one", None, true)).await;
-    assert_eq!(
-        served
-            .error_code("SendMessage", send("two", None, true))
-            .await,
-        error_code::UNSUPPORTED_OPERATION
-    );
+    let refused = served.call("SendMessage", send("two", None, true)).await;
+    assert_eq!(refused["error"]["code"], error_code::UNSUPPORTED_OPERATION);
+    assert_eq!(basis_reason(&refused), Some("AGENT_BUSY"), "{refused}");
+    let refused = rest_send(&served, send("two", None, true)).await;
+    assert_eq!(basis_reason(&refused), Some("AGENT_BUSY"), "{refused}");
     host.complete(&host.started(0).await, answer());
     served.result("SendMessage", send("two", None, true)).await;
+}
+
+/// A quota of none refuses every message, so waiting is no cure.
+#[tokio::test]
+async fn a_quota_of_none_is_not_busy() {
+    let host = FakeHost::held();
+    let served = serve(&host, |config| config.with_live_task_quota(0)).await;
+    let refused = served.call("SendMessage", send("one", None, true)).await;
+    assert_eq!(basis_reason(&refused), None, "{refused}");
+    let refused = rest_send(&served, send("one", None, true)).await;
+    assert_eq!(basis_reason(&refused), None, "{refused}");
 }
 
 #[tokio::test]
@@ -905,6 +933,7 @@ async fn a_reply_is_refused_unless_its_task_is_asking_and_its_callers() {
             .contains("not waiting for input"),
         "{refused}"
     );
+    assert_eq!(basis_reason(&refused), None, "{refused}");
 
     host.ask(&host.started(0).await, question());
     alice.wait_for(id, "TASK_STATE_INPUT_REQUIRED").await;

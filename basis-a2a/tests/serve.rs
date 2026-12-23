@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use basis_a2a::{A2aServer, A2aService, AgentIdentity, Principal, ServeConfig, a2a::error_code};
 use harness::{
-    ScriptedEndpoint, Served, artifact_text, base_config, isolate_environment, sse_events,
-    user_message,
+    ScriptedEndpoint, Served, artifact_text, base_config, basis_reason, isolate_environment,
+    sse_events, user_message,
 };
 use serde_json::{Value, json};
 
@@ -197,15 +197,14 @@ async fn returning_immediately_hands_back_a_task_that_settles_later() {
     // One conversation, one executor: a second message while the first is
     // still running is the caller's to wait out.
     let context_id = task["contextId"].as_str().unwrap();
-    assert_eq!(
-        served
-            .error_code(
-                "SendMessage",
-                json!({"message": user_message("meanwhile", Some(context_id))})
-            )
-            .await,
-        error_code::UNSUPPORTED_OPERATION
-    );
+    let refused = served
+        .call(
+            "SendMessage",
+            json!({"message": user_message("meanwhile", Some(context_id))}),
+        )
+        .await;
+    assert_eq!(refused["error"]["code"], error_code::UNSUPPORTED_OPERATION);
+    assert_eq!(basis_reason(&refused), Some("AGENT_BUSY"), "{refused}");
 
     served.model.release();
     let settled = served.wait_for(id, "TASK_STATE_COMPLETED").await;
@@ -408,4 +407,45 @@ fn a_restarted_server_resumes_driving_the_tasks_it_accepted() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     });
+}
+
+/// The directory a task's own directory sits in.
+fn agents_dir(root: &std::path::Path, id: &str) -> Option<std::path::PathBuf> {
+    for entry in std::fs::read_dir(root).ok()? {
+        let path = entry.ok()?.path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|name| name == id) {
+                return Some(root.to_path_buf());
+            }
+            if let Some(found) = agents_dir(&path, id) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// Its operator must archive tasks first, so waiting is no cure.
+#[tokio::test]
+async fn a_full_workspace_is_refused_but_not_as_busy() {
+    let served = Served::start().await;
+    let done = served
+        .result("SendMessage", json!({"message": user_message("hi", None)}))
+        .await;
+    let id = done["task"]["id"].as_str().unwrap();
+    let agents = agents_dir(served.data.path(), id).expect("the task has a directory");
+    for filler in 1..basis_tasks::MAX_TASKS {
+        std::fs::create_dir(agents.join(format!("filler-{filler}"))).unwrap();
+    }
+    let refused = served
+        .call("SendMessage", json!({"message": user_message("hi", None)}))
+        .await;
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("must archive settled ones"),
+        "{refused}"
+    );
+    assert_eq!(basis_reason(&refused), None, "{refused}");
 }

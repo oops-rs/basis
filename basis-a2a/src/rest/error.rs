@@ -15,7 +15,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 /// The HTTP status and the `google.rpc.Code` name for `code`.
 pub(crate) fn status(code: i32) -> (StatusCode, &'static str) {
@@ -42,17 +42,32 @@ pub(crate) fn status(code: i32) -> (StatusCode, &'static str) {
     }
 }
 
+///
+/// Metadata an `ErrorInfo` in the error's own details carries goes into the
+/// one reported here, as `to_jsonrpc_error` does for the other binding.
 pub(crate) fn body(error: &A2AError) -> Value {
     let (status, name) = status(error.code);
+    let mut info = json!({
+        "@type": ERROR_INFO,
+        "reason": error_reason(error.code),
+        "domain": DOMAIN,
+    });
+    let metadata: Map<String, Value> = error
+        .details
+        .iter()
+        .flatten()
+        .filter(|detail| detail.type_url == ERROR_INFO)
+        .filter_map(|detail| detail.value.get("metadata")?.as_object())
+        .flat_map(Clone::clone)
+        .collect();
+    if !metadata.is_empty() {
+        info["metadata"] = Value::Object(metadata);
+    }
     json!({"error": {
         "code": status.as_u16(),
         "status": name,
         "message": error.message,
-        "details": [{
-            "@type": ERROR_INFO,
-            "reason": error_reason(error.code),
-            "domain": DOMAIN,
-        }],
+        "details": [info],
     }})
 }
 
@@ -97,5 +112,6 @@ mod tests {
         assert_eq!(info["@type"], ERROR_INFO);
         assert_eq!(info["reason"], "TASK_NOT_FOUND");
         assert_eq!(info["domain"], DOMAIN);
+        assert!(info.get("metadata").is_none(), "{info}");
     }
 }

@@ -43,7 +43,7 @@ mod streams;
 mod workflows;
 
 pub(crate) use ask::{APPROVAL_EXTENSION, Asked};
-pub(crate) use backend::{Backend, TasksBackend, from_host, host_id_of, still_working};
+pub(crate) use backend::{Backend, TasksBackend, busy, from_host, host_id_of, still_working};
 pub use hops::DEFAULT_HOP_CAP;
 pub(crate) use hops::HOPS_EXTENSION;
 pub(crate) use parts::INPUT_MODES;

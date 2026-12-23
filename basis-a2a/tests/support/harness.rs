@@ -252,6 +252,21 @@ pub fn user_message(text: &str, context_id: Option<&str>) -> Value {
     message
 }
 
+/// The `basisReason` a refusal carries, on either binding: in JSON-RPC's
+/// `error.data` or HTTP+JSON's `error.details`, whose one `ErrorInfo` still
+/// names the A2A error.
+pub fn basis_reason(refused: &Value) -> Option<&str> {
+    let error = &refused["error"];
+    let details = error["data"]
+        .as_array()
+        .or_else(|| error["details"].as_array())
+        .unwrap_or_else(|| panic!("no details: {refused}"));
+    assert_eq!(details.len(), 1, "{refused}");
+    assert_eq!(details[0]["reason"], "UNSUPPORTED_OPERATION", "{refused}");
+    assert_eq!(details[0]["domain"], "a2a-protocol.org", "{refused}");
+    details[0]["metadata"]["basisReason"].as_str()
+}
+
 pub fn artifact_text(task: &Value) -> &str {
     task["artifacts"][0]["parts"][0]["text"]
         .as_str()

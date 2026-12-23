@@ -13,7 +13,7 @@ use basis_tasks::now_ms;
 use super::{
     A2aService, Backend,
     ask::{self, Unanswered},
-    from_host, hops, host_id_of, parts,
+    busy, from_host, hops, host_id_of, parts,
 };
 use crate::{
     card::TEXT,
@@ -203,11 +203,17 @@ impl A2aService {
             || (slot.unsettled.len() >= available
                 && self.live_tasks(&slot.unsettled).await >= available)
         {
-            return Err(A2AError::unsupported_operation(format!(
+            let message = format!(
                 "principal {} has {} tasks still running or starting. Wait for one to settle, or cancel one",
                 caller.name(),
                 self.inner.live_task_quota
-            )));
+            );
+            // A quota of none is never freed by waiting.
+            return Err(if self.inner.live_task_quota == 0 {
+                A2AError::unsupported_operation(message)
+            } else {
+                busy(message)
+            });
         }
         let accepted_ms = now_ms();
         // What the task is bound to: everything the message was allowed,

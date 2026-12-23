@@ -172,9 +172,12 @@ pub struct HostedReply {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum HostError {
-    /// The context is still working on an earlier message. The caller is
-    /// told to wait for it to settle and send again, exactly as a
-    /// `basis-tasks` conversation with a task still running tells it.
+    /// The host cannot take this message now and could take the same one
+    /// once an earlier task settles: its context is still working, or the
+    /// host is at capacity. The caller is told to send again then, in fixed
+    /// words, and the refusal is marked `basisReason: AGENT_BUSY` for its
+    /// client (ADR-0061). The text here is not shown to it. Use
+    /// [`Refused`](Self::Refused) for what waiting does not cure.
     #[error("busy: {0}")]
     Busy(String),
     /// The request is the caller's to fix; the message is told to it as

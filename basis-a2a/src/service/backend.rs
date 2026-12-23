@@ -2,9 +2,9 @@
 //! host through [`TaskHost`] (ADR-0033). Everything specific to one of the
 //! two lives in its arm; the rest of the service is shared.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
-use a2a::A2AError;
+use a2a::{A2AError, PROTOCOL_DOMAIN, TypedDetail, error_code, error_reason};
 use basis_tasks::Tasks;
 
 use crate::{
@@ -53,18 +53,34 @@ pub(crate) fn host_id_of(record: &Record) -> Result<&str, A2AError> {
         .ok_or_else(|| internal(format!("task {} is not a hosted task", record.id)))
 }
 
+/// A refusal that waiting cures: the message was not accepted, and the same
+/// message may be once an earlier task settles. A2A has no code for that, so
+/// it goes out as `UnsupportedOperationError` with `basisReason: AGENT_BUSY`
+/// in its `ErrorInfo` metadata, on both bindings (ADR-0061). A refusal that
+/// waiting does not cure must not be built here.
+pub(crate) fn busy(message: impl Into<String>) -> A2AError {
+    A2AError::unsupported_operation(message).with_details(vec![TypedDetail::error_info(
+        error_reason(error_code::UNSUPPORTED_OPERATION),
+        PROTOCOL_DOMAIN,
+        Some(HashMap::from([(
+            "basisReason".to_string(),
+            "AGENT_BUSY".to_string(),
+        )])),
+    )])
+}
+
 /// What a caller is told when its context is still working on an earlier
-/// message — from either backend, in the same words.
+/// message.
 pub(crate) fn still_working() -> A2AError {
-    A2AError::unsupported_operation(
-        "a task in this context is still working; wait for it to settle, then send again",
-    )
+    busy("a task in this context is still working; wait for it to settle, then send again")
 }
 
 /// A host's refusal, as the caller is told it (ADR-0033 §1).
 pub(crate) fn from_host(error: HostError) -> A2AError {
     match error {
-        HostError::Busy(_) => still_working(),
+        // The host may be full of other callers' work, so this names no
+        // context; its own text is not the caller's to read.
+        HostError::Busy(_) => busy("the agent is busy; send again once an earlier task settles"),
         HostError::Refused(message) => A2AError::invalid_params(message),
         HostError::Internal(message) => internal(format!("the task host failed: {message}")),
     }
@@ -72,15 +88,14 @@ pub(crate) fn from_host(error: HostError) -> A2AError {
 
 #[cfg(test)]
 mod tests {
-    use a2a::error_code;
-
     use super::*;
 
     #[test]
     fn a_hosts_refusals_say_whose_fault_they_are() {
         let busy = from_host(HostError::Busy("run 7 is working".into()));
-        assert_eq!(busy.code, still_working().code);
-        assert_eq!(busy.message, still_working().message);
+        assert_eq!(busy.code, error_code::UNSUPPORTED_OPERATION);
+        assert!(!busy.message.contains("run 7"), "{}", busy.message);
+        assert!(!busy.message.contains("context"), "{}", busy.message);
         let refused = from_host(HostError::Refused("too long".into()));
         assert_eq!(refused.code, error_code::INVALID_PARAMS);
         assert_eq!(refused.message, "too long");

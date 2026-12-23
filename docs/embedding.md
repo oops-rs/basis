@@ -1129,6 +1129,12 @@ the principal's quota and releases abandoned reservations. A persisted
 sequence preserves this order across restarts and clock adjustments
 ([ADR-0056](adr/0056-admission-and-conversation-order.md)).
 
+Return `HostError::Busy` only when the same message could be accepted once an
+earlier task settles. The caller gets fixed words, not the host's text, and a
+`basisReason: AGENT_BUSY` entry its client can act on
+([ADR-0061](adr/0061-a-busy-refusal-says-so.md)). Use `HostError::Refused` for
+what waiting does not cure.
+
 Every request method on `A2aService` (send, get, list, cancel, subscribe and the push configs)
 takes the caller first, as `caller: &Principal`, because every task-scoped answer depends on who
 asked. A host that serves `basis_a2a::router(service, endpoint)`

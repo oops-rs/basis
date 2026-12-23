@@ -5,7 +5,7 @@
 #[path = "support/harness.rs"]
 mod harness;
 
-use harness::{ScriptedEndpoint, Served, artifact_text, sse_events, user_message};
+use harness::{ScriptedEndpoint, Served, artifact_text, basis_reason, sse_events, user_message};
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -186,6 +186,11 @@ async fn streams_are_bare_stream_responses_over_sse() {
     );
     let error: Value = settled.json().await.unwrap();
     assert_eq!(reason(&error), "UNSUPPORTED_OPERATION");
+    assert_eq!(basis_reason(&error), None, "{error}");
+    let error = served
+        .call("SubscribeToTask", json!({"id": id.as_str()}))
+        .await;
+    assert_eq!(basis_reason(&error), None, "{error}");
 }
 
 #[tokio::test]
@@ -225,6 +230,7 @@ async fn a_principal_holds_at_most_its_stream_cap() {
             .contains("streams open"),
         "{error}"
     );
+    assert_eq!(basis_reason(&error), None, "{error}");
     let streamed = served
         .call(
             "SendStreamingMessage",
@@ -236,6 +242,7 @@ async fn a_principal_holds_at_most_its_stream_cap() {
         basis_a2a::a2a::error_code::UNSUPPORTED_OPERATION,
         "the cap counts both bindings and both methods"
     );
+    assert_eq!(basis_reason(&streamed), None, "{streamed}");
 
     // A stream that ends gives its place back.
     served.model.release();

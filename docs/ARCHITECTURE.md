@@ -381,7 +381,9 @@ flowchart LR
   A persisted per-context sequence determines the predecessor even when wall
   clocks tie or move backwards. Older rows use time and task ID. A start
   reserves one place against the principal's live quota until published or
-  abandoned. Other contexts can enter the host concurrently.
+  abandoned. Other contexts can enter the host concurrently. A refusal that
+  waiting cures carries `basisReason: AGENT_BUSY` in its `ErrorInfo` metadata
+  on both bindings ([ADR-0061](adr/0061-a-busy-refusal-says-so.md)).
 - **A host may run the tasks it serves** (ADR-0033). That a task is a `basis-tasks` spawn is the
   default, not the construction: a host with a run machine of its own implements `TaskHost` —
   `start`, `standing`, `cancel`, `settled`, `progress` — and opens `ServeConfig::hosted` over a
